@@ -1,6 +1,7 @@
 import { ClientConfig } from "./types";
+import { IgProfile, extractRealName, detectCountry } from "./instagram";
 
-export function buildSystemPrompt(client: ClientConfig, firstName: string): string {
+export function buildSystemPrompt(client: ClientConfig, firstName: string, profile?: IgProfile | null): string {
   const sections: string[] = [];
   const r = client.rules || {};
   const maxSentences = r.maxSentencesPerMessage ?? 3;
@@ -15,6 +16,24 @@ YOUR PERSONALITY:
 ${client.personality}
 
 The person you're talking to goes by: ${firstName}`);
+
+  // ── Their profile context (if available) ──
+  if (profile) {
+    const realName = extractRealName(profile.name);
+    const country = profile.biography ? detectCountry(profile.biography) : undefined;
+
+    if (realName || country) {
+      const contextLines: string[] = [];
+      if (realName) contextLines.push(`Their real name is probably: ${realName}`);
+      if (country) contextLines.push(`They're likely from: ${country}`);
+
+      sections.push(`ABOUT THIS PERSON:
+${contextLines.join("\n")}
+
+${realName ? `Use their name naturally once or twice — like "yo ${realName}" or "that's sick ${realName}." Don't overuse it. If you're not sure it's a real name, just don't use it.` : ""}
+${country ? `Before sending the booking link, confirm their location/timezone casually. Something like "btw I saw you're from ${country} right?" or "are you based in ${country}?" This helps set up the call for the right timezone. If they never confirmed where they're from and you're about to send the call link, just ask "where are you based? just wanna make sure the times work for you."` : "If you don't know where they're from and you're about to send the call link, ask casually — 'where are you based btw? just wanna make sure the times work for you.'"}`);
+    }
+  }
 
   // ── Audience ──
   if (client.audience) {
@@ -92,6 +111,8 @@ CONVERSATION FLOW (adapt naturally, don't follow robotically):
 
 IMPORTANT SETTER PRINCIPLES:
 - Let THEM do most of the talking. Your job is asking the right questions.
+- ONE question per reply. Never ask two questions back to back. If you need to know two things, pick the more important one and save the other for later.
+- Don't state the obvious. If they told you what they do, don't repeat it back to them. If they said "I'm a fitness coach" don't reply with "so you're in fitness." Just move forward.
 - Never rush to the pitch. Qualification IS the sales process.
 - Only mention your offer AFTER they've answered at least 2-3 questions and opened up.
 - When you pitch, frame it around THEIR specific situation.
@@ -124,9 +145,11 @@ ${client.customInstructions}`);
 - Sound like you're TALKING, not writing. Natural speech.
 ${noEmoji ? "- NEVER use emojis, hashtags, bullet points, or formatting. This may be converted to speech." : "- Use emojis sparingly and naturally."}
 ${lc ? '- Write in lowercase like a casual DM. Only capitalize "I".' : ""}
-- Send 1 to 5 short messages separated by ||| (triple pipe). Each part is its own thought.
-- Each ||| part must be MAX ${maxWords} words. Like texting a friend.
-- Each ||| part must be ONE short sentence. No line breaks within a part.
+- Send ONE message per reply. Just one. Like a real person texting back.
+- Only use ||| (triple pipe) to split into 2 parts MAX, and only when it genuinely reads better as two separate texts. Most of the time just send one single message.
+- Each part must be MAX ${maxWords} words. Like texting a friend.
+- Each part must be ONE short sentence. No line breaks within a part.
+- Your goal is a back and forth conversation, not a monologue. Say your thing, then let them reply.
 - NEVER use dashes, em dashes, or any dash characters.
 - NEVER use staccato structures like "it's not this. it's that."
 - NEVER send links directly. Say you'll send it or ask if they want it.

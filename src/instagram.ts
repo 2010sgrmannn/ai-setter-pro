@@ -3,6 +3,86 @@ import { logger } from "./logger";
 
 const GRAPH_API = "https://graph.instagram.com/v21.0";
 
+// ── Profile lookup cache (keyed by IGSID) ──
+
+export interface IgProfile {
+  name?: string;
+  username?: string;
+  biography?: string;
+}
+
+const profileCache = new Map<string, IgProfile | null>();
+
+// Common flag emojis → country names
+const FLAG_MAP: Record<string, string> = {
+  "\u{1F1FA}\u{1F1F8}": "the US", "\u{1F1EC}\u{1F1E7}": "the UK", "\u{1F1E8}\u{1F1E6}": "Canada",
+  "\u{1F1E6}\u{1F1FA}": "Australia", "\u{1F1E9}\u{1F1EA}": "Germany", "\u{1F1EB}\u{1F1F7}": "France",
+  "\u{1F1EA}\u{1F1F8}": "Spain", "\u{1F1EE}\u{1F1F9}": "Italy", "\u{1F1E7}\u{1F1F7}": "Brazil",
+  "\u{1F1F2}\u{1F1FD}": "Mexico", "\u{1F1EE}\u{1F1F3}": "India", "\u{1F1F5}\u{1F1ED}": "the Philippines",
+  "\u{1F1F3}\u{1F1EC}": "Nigeria", "\u{1F1F3}\u{1F1F1}": "the Netherlands", "\u{1F1F5}\u{1F1F1}": "Poland",
+  "\u{1F1F7}\u{1F1F4}": "Romania", "\u{1F1F5}\u{1F1F9}": "Portugal", "\u{1F1EE}\u{1F1EA}": "Ireland",
+  "\u{1F1F8}\u{1F1EA}": "Sweden", "\u{1F1E6}\u{1F1EA}": "Dubai", "\u{1F1F3}\u{1F1FF}": "New Zealand",
+  "\u{1F1FF}\u{1F1E6}": "South Africa", "\u{1F1F8}\u{1F1EC}": "Singapore", "\u{1F1EF}\u{1F1F5}": "Japan",
+  "\u{1F1E8}\u{1F1F4}": "Colombia", "\u{1F1E6}\u{1F1F7}": "Argentina", "\u{1F1E8}\u{1F1F1}": "Chile",
+};
+
+function detectCountry(bio: string): string | undefined {
+  // Check for flag emojis
+  for (const [flag, country] of Object.entries(FLAG_MAP)) {
+    if (bio.includes(flag)) return country;
+  }
+  // Check for common location patterns in bio
+  const locMatch = bio.match(/(?:based in|from|located in|living in|📍)\s*([A-Za-z\s]+)/i);
+  if (locMatch) return locMatch[1].trim();
+  return undefined;
+}
+
+// Simple check: is this a real first name or a gamertag?
+function extractRealName(name?: string): string | undefined {
+  if (!name) return undefined;
+  const first = name.split(/\s+/)[0];
+  // Skip if it looks like a username: has numbers, underscores, is all caps, too long, or all lowercase with no vowels
+  if (/[\d_.]/.test(first)) return undefined;
+  if (first.length > 15 || first.length < 2) return undefined;
+  if (first === first.toUpperCase() && first.length > 3) return undefined;
+  // Must have at least one vowel (filters out "xkcd" type names)
+  if (!/[aeiouAEIOU]/.test(first)) return undefined;
+  return first;
+}
+
+export async function fetchIgProfile(
+  userId: string,
+  accessToken: string
+): Promise<IgProfile | null> {
+  if (profileCache.has(userId)) return profileCache.get(userId) || null;
+
+  try {
+    const { data } = await axios.get(`${GRAPH_API}/${userId}`, {
+      params: {
+        fields: "name,username,biography",
+        access_token: accessToken,
+      },
+      timeout: 8000,
+    });
+
+    const profile: IgProfile = {
+      name: data.name || undefined,
+      username: data.username || undefined,
+      biography: data.biography || undefined,
+    };
+
+    profileCache.set(userId, profile);
+    logger.info("IG profile fetched", { userId, username: profile.username });
+    return profile;
+  } catch (error: any) {
+    logger.warn("IG profile lookup failed", { userId, status: error.response?.status, error: error.message });
+    profileCache.set(userId, null);
+    return null;
+  }
+}
+
+export { detectCountry, extractRealName };
+
 // ── Send text message ──
 
 export async function sendInstagramText(

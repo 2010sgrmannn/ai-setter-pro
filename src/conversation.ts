@@ -4,6 +4,7 @@ import path from "path";
 import { config } from "./config";
 import { logger } from "./logger";
 import { buildSystemPrompt } from "./prompt";
+import { fetchIgProfile, IgProfile } from "./instagram";
 import { ClientConfig, WebhookPayload, MessageHistory, ConversationResult } from "./types";
 
 const anthropic = new Anthropic({ apiKey: config.anthropic.apiKey });
@@ -82,7 +83,13 @@ export async function handleMessage(
   logger.info("Processing message", { clientId: client.id, subscriberId, msgCount: history.length });
 
   try {
-    const systemPrompt = buildSystemPrompt(client, firstName);
+    // Fetch their IG profile for personalization (best-effort, cached)
+    let profile: IgProfile | null = null;
+    if (client.instagram?.accessToken && !subscriberId.startsWith("demo_")) {
+      profile = await fetchIgProfile(subscriberId, client.instagram.accessToken);
+    }
+
+    const systemPrompt = buildSystemPrompt(client, firstName, profile);
 
     const response = await anthropic.messages.create({
       model: config.anthropic.model,

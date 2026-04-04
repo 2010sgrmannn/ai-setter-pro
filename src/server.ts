@@ -35,6 +35,43 @@ app.get("/webhook", (req, res) => {
   }
 });
 
+// ── Message debounce — combine rapid-fire messages into one ──
+const pendingMessages = new Map<string, { client: ReturnType<typeof loadClient> & {}; texts: string[]; timer: ReturnType<typeof setTimeout> }>();
+const DEBOUNCE_MS = 2000; // wait 2s for more messages before processing
+
+function queueMessage(client: ReturnType<typeof loadClient> & {}, senderId: string, text: string): void {
+  const key = `${client.id}:${senderId}`;
+  const existing = pendingMessages.get(key);
+
+  if (existing) {
+    // Another message came in — add it and reset the timer
+    existing.texts.push(text);
+    clearTimeout(existing.timer);
+    existing.timer = setTimeout(() => flushMessages(key), DEBOUNCE_MS);
+  } else {
+    // First message — start the debounce window
+    const timer = setTimeout(() => flushMessages(key), DEBOUNCE_MS);
+    pendingMessages.set(key, { client, texts: [text], timer });
+  }
+}
+
+function flushMessages(key: string): void {
+  const pending = pendingMessages.get(key);
+  if (!pending) return;
+  pendingMessages.delete(key);
+
+  const senderId = key.split(":").slice(1).join(":");
+  const combinedText = pending.texts.join(" ");
+
+  processMessage(pending.client, senderId, combinedText).catch((err) => {
+    logger.error("Message processing failed", {
+      clientId: pending.client.id,
+      senderId,
+      error: err.message,
+    });
+  });
+}
+
 // ── Meta Webhook — Receives all incoming Instagram DMs ──
 app.post("/webhook", async (req, res) => {
   // Always respond 200 immediately — Meta requires this within 5 seconds
@@ -77,14 +114,8 @@ app.post("/webhook", async (req, res) => {
           }
         }
 
-        // Process the message asynchronously (don't block the webhook response)
-        processMessage(client, senderId, messageText).catch((err) => {
-          logger.error("Message processing failed", {
-            clientId: client.id,
-            senderId,
-            error: err.message,
-          });
-        });
+        // Queue the message — if they send multiple fast, we combine and reply once
+        queueMessage(client, senderId, messageText);
       }
     }
   } catch (error: any) {
@@ -271,6 +302,172 @@ function getSuggestions(intent: string, aiReply: string, showBooking: boolean): 
   ];
 }
 
+// ── Demo niche + vehicle configs ──
+
+const NICHE_CONFIGS: Record<string, { audience: string; offers: any[]; qualification: string[]; socialProof: string[]; objections: Record<string, string> }> = {
+  fitness: {
+    audience: "People who want to lose fat, build muscle, and transform their physique. Usually frustrated with their current body, have tried stuff before but nothing stuck.",
+    offers: [{
+      name: "Online Coaching Program",
+      price: "discussed on call",
+      description: "1-on-1 coaching — custom training, nutrition, and accountability. We build a plan around your life and make sure you actually follow through.",
+      spotsAvailable: "limited spots to keep coaching quality high",
+      whenToOffer: "After they've told you about their goals, what they've tried, and what's holding them back",
+      sellingPoints: ["fully custom plan built around your schedule", "direct coaching not some cookie cutter PDF", "accountability so you actually stick with it", "clients typically see visible results within 4-6 weeks"],
+    }],
+    qualification: ["What's their current situation and how long have they been training?", "What's their main goal — fat loss, muscle gain, or both?", "What have they tried before that didn't work?", "Are they ready to commit and be consistent?"],
+    socialProof: ["had a client come in at 230lbs, within 12 weeks he was down to 195 and actually had abs for the first time", "one guy was stuck at the same weight for over a year doing random programs, we restructured everything and he dropped 20lbs in 8 weeks", "another client was a busy dad working 60hr weeks, we built a plan around his schedule and he's in the best shape of his life"],
+    objections: { "can I just get a plan": "I could but that's not why you're stuck. you probably already know what to eat and how to train. it's the consistency and accountability that's missing. that's what coaching fixes" },
+  },
+  dating: {
+    audience: "Men who want to improve their dating life, build confidence, and attract higher quality partners. Usually frustrated with their results, feel stuck, or just got out of a relationship.",
+    offers: [{
+      name: "Dating Mastery Coaching",
+      price: "discussed on call",
+      description: "Private coaching program where we work on your confidence, communication, and social skills. Not pickup lines — real self-improvement that carries over into every area of life.",
+      spotsAvailable: "limited spots",
+      whenToOffer: "After they've opened up about their dating struggles and what they want",
+      sellingPoints: ["this isn't pickup artist stuff, it's real confidence building", "we work on your specific sticking points", "most guys see a complete shift within the first month", "it's about becoming someone women are naturally drawn to"],
+    }],
+    qualification: ["What's their current dating situation?", "What do they feel is holding them back?", "Have they tried to improve this before?", "What does their ideal dating life look like?"],
+    socialProof: ["had a guy who hadn't been on a date in 2 years, within 6 weeks he was going on 2-3 dates a week", "one client said he always got friend-zoned, we fixed his energy and communication and now he's in a relationship with someone way out of his old league", "another dude was terrified of approaching, within a month he was starting conversations naturally everywhere he went"],
+    objections: { "isn't this just pickup artist stuff": "nah that's the opposite of what we do. this is about real confidence and self improvement that makes you genuinely attractive, not manipulative tricks" },
+  },
+  ecommerce: {
+    audience: "People who want to build or scale an online store — dropshipping, branded products, or DTC. Usually starting out or stuck under $10k/mo and want to break through.",
+    offers: [{
+      name: "Ecom Scaling Program",
+      price: "discussed on call",
+      description: "Private mentorship where we build out your entire ecom business — product research, store optimization, ads, and scaling systems.",
+      spotsAvailable: "limited spots",
+      whenToOffer: "After they've told you about their store, revenue, and what's not working",
+      sellingPoints: ["we've helped students go from zero to $50k/mo stores", "not theory, these are the exact systems we use daily", "you get direct mentorship not just a course", "most students see their first profitable month within 30 days"],
+    }],
+    qualification: ["Do they have a store already or starting from scratch?", "What's their current revenue?", "What's their biggest bottleneck right now — product, ads, or conversions?", "How much are they willing to invest to scale?"],
+    socialProof: ["one student went from $0 to $32k/mo in his first 60 days using our product research method", "another was spending $2k/mo on ads with no profit, we rebuilt her campaigns and she hit $15k profit the next month", "had a guy with a dead store, we repositioned his brand and he did $80k in the next quarter"],
+    objections: { "isn't dropshipping dead": "not even close. the guys saying that are doing it wrong. we focus on branded stores and winning products, not the stuff from 2018" },
+  },
+  realestate: {
+    audience: "People who want to build wealth through real estate — flipping, rentals, Airbnb, or wholesaling. Usually have some capital but don't know how to get started or scale.",
+    offers: [{
+      name: "Real Estate Mentorship",
+      price: "discussed on call",
+      description: "Hands-on mentorship where we walk you through your first (or next) deal. Deal analysis, financing, negotiation, and building a portfolio.",
+      spotsAvailable: "limited spots",
+      whenToOffer: "After they've told you about their goals and current situation",
+      sellingPoints: ["we've done over 100 deals ourselves", "you get walked through real deals not hypotheticals", "most mentees close their first deal within 90 days", "we teach you to find deals others miss"],
+    }],
+    qualification: ["What's their experience with real estate?", "Do they have capital to invest or are they starting with none?", "What strategy interests them — flipping, rentals, Airbnb, wholesaling?", "What's their timeline and income goal?"],
+    socialProof: ["one mentee closed his first wholesale deal within 5 weeks and made $12k assignment fee", "another student bought her first rental property and it cash flows $1,800/mo", "had a guy who was paralyzed by analysis, we walked him through his first flip and he netted $35k"],
+    objections: { "don't I need a lot of money to start": "not necessarily. wholesaling requires zero capital and we've had students start with creative financing. the call is where I look at your situation and figure out the best path" },
+  },
+  trading: {
+    audience: "People who want to learn trading — forex, crypto, or stocks. Usually been watching charts but not consistently profitable, or haven't started yet and want guidance.",
+    offers: [{
+      name: "Trading Mentorship",
+      price: "discussed on call",
+      description: "Private mentorship where you learn our exact strategy — entries, exits, risk management, and the psychology behind consistent profitability.",
+      spotsAvailable: "limited spots",
+      whenToOffer: "After they've told you about their trading experience and what they struggle with",
+      sellingPoints: ["this is the exact strategy that made us consistently profitable", "you learn risk management most traders ignore", "live trade reviews so you learn in real time", "most students become profitable within 2-3 months"],
+    }],
+    qualification: ["How long have they been trading?", "Are they profitable or still losing?", "What markets do they trade — forex, crypto, stocks?", "What's their main struggle — entries, risk management, emotions?"],
+    socialProof: ["one student went from blowing accounts to consistently pulling $3-5k/mo from a $10k account", "another was trading for 2 years with no consistency, within 8 weeks of our mentorship he had his first profitable month", "had a complete beginner who was funding his account within 6 weeks using our strategy"],
+    objections: { "isn't trading just gambling": "only if you don't have a strategy and risk management. what we teach is systematic with clear rules. it's a skill like anything else" },
+  },
+  smma: {
+    audience: "People who want to start or scale a social media marketing agency or grow their personal brand on social media. They see others blowing up online and want to do the same.",
+    offers: [{
+      name: "Growth Accelerator Program",
+      price: "discussed on call",
+      description: "We help you build a content system, grow your audience, and monetize it — whether that's an agency, brand deals, or your own offer.",
+      spotsAvailable: "limited spots",
+      whenToOffer: "After they've told you about their current following, content, and goals",
+      sellingPoints: ["we've grown accounts from 0 to 100k+", "it's a system not luck, we show you exactly what works", "you learn content, growth, and monetization together", "most clients see significant growth within the first 30 days"],
+    }],
+    qualification: ["What platform are they focused on?", "How big is their current following?", "Are they trying to build a personal brand or an agency?", "What's their monetization goal?"],
+    socialProof: ["one client went from 2k to 50k followers in 3 months using our content framework", "another was posting daily with no growth, we restructured her strategy and she gained 20k in 6 weeks", "had an agency owner go from $3k/mo to $25k/mo just by fixing his outreach and positioning"],
+    objections: { "the algorithm keeps changing": "that's exactly why you need a strategy that's based on principles, not hacks. the fundamentals of content that connects don't change" },
+  },
+  business: {
+    audience: "Entrepreneurs, agency owners, coaches, and online business owners who want to scale their revenue. Usually doing $5k-50k/mo and want to hit $100k+. They're grinding but something is off.",
+    offers: [{
+      name: "Business Scaling Program",
+      price: "discussed on call",
+      description: "Private coaching program where we rebuild your client acquisition system. Offer positioning, outreach, sales, fulfillment. Everything you need to scale.",
+      spotsAvailable: "limited spots, we keep it small",
+      whenToOffer: "After they've told you about their business, revenue, and bottleneck",
+      sellingPoints: ["we've helped over 200 businesses scale past $100k/mo", "it's the exact systems we use in our own businesses", "you get direct access not some course", "most clients see ROI within the first 30 days"],
+    }],
+    qualification: ["What's their current business/offer?", "Where's their revenue at and where do they want it?", "What do they think is their main bottleneck?", "Are they coachable and ready to invest in growth?"],
+    socialProof: ["had a guy come in doing $8k/mo, within 90 days he crossed $45k", "one agency owner was stuck at $15k/mo for over a year, we rebuilt her outreach and she hit $67k the next month", "another dude was spending $5k/mo on ads with barely any return, we restructured everything and he's doing $30k/mo profitably"],
+    objections: { "I've been burned before": "I get that, a lot of people in this space are full of it. that's exactly why I do a call first so you can see if this is real and if we're the right fit" },
+  },
+  other: {
+    audience: "People who are interested in transforming a specific area of their life or business. They know they need help but aren't sure where to start.",
+    offers: [{
+      name: "Coaching Program",
+      price: "discussed on call",
+      description: "A private coaching program tailored to your specific situation. We figure out exactly where you are, where you want to be, and build the roadmap to get there.",
+      spotsAvailable: "limited spots",
+      whenToOffer: "After they've opened up about their situation and goals",
+      sellingPoints: ["completely personalized to your situation", "direct access to coaching and accountability", "proven framework that works across any niche", "most clients see real progress within the first month"],
+    }],
+    qualification: ["What area of their life/business are they trying to improve?", "What have they tried before?", "What does success look like for them?", "Are they ready to commit to the process?"],
+    socialProof: ["we've helped hundreds of people break through their plateau and get real results", "most clients say they wish they started sooner", "the framework works because it's built around YOUR specific situation, not a one-size-fits-all approach"],
+    objections: {},
+  },
+};
+
+const VEHICLE_CONFIGS: Record<string, { instruction: string; linkLabel: string }> = {
+  "anti-vsl": {
+    instruction: "The selling vehicle is an Anti-VSL — a short, raw, no-hype video that explains the offer honestly. When they're qualified and interested, tell them you have a short video that breaks everything down, no fluff. Ask if you should send it. The system will send the link when they confirm.",
+    linkLabel: "Watch the video",
+  },
+  "pilot-program": {
+    instruction: "The selling vehicle is a Pilot Program — position the offer as a brand new beta/pilot program you're testing with a small group. This creates urgency and exclusivity. Frame it like 'we're actually running a pilot right now with a small group, I could see if there's still a spot for you.' Make them feel like they're getting early access to something not yet public.",
+    linkLabel: "Apply for the pilot",
+  },
+  "voice-injection": {
+    instruction: "The selling vehicle is Voice Injection — at the key moment when you're about to pitch, the system will send a voice note instead of text. This builds massive trust because they hear the real person. When pitching, be extra conversational and authentic because your words will be spoken aloud.",
+    linkLabel: "Book your call",
+  },
+  "direct-checkout": {
+    instruction: "The selling vehicle is Direct To Checkout — there's no call. When they're ready, you send them straight to a checkout/payment page. Keep the offer simple and the price reasonable enough that they don't need a call to decide. Frame it as 'I can send you the link to get started right now if you want.'",
+    linkLabel: "Get started",
+  },
+  "calendar-link": {
+    instruction: "The selling vehicle is a Calendar Link — the goal is to book them on a free strategy call. The call is where the actual sale happens. Never discuss pricing in DMs. Frame the call as valuable on its own: 'worst case you walk away with a clear game plan.' When they're ready, ask if they want the link to book a time.",
+    linkLabel: "Book your free call",
+  },
+};
+
+function buildDemoOverrides(niche?: string, vehicle?: string): Partial<import("./types").ClientConfig> {
+  const overrides: Partial<import("./types").ClientConfig> = {};
+  const nicheKey = (niche || "").toLowerCase().replace(/[^a-z]/g, "");
+  const nicheConfig = NICHE_CONFIGS[nicheKey];
+
+  if (nicheConfig) {
+    overrides.audience = nicheConfig.audience;
+    overrides.offers = nicheConfig.offers;
+    overrides.qualification = nicheConfig.qualification;
+    overrides.socialProof = nicheConfig.socialProof;
+    overrides.objections = nicheConfig.objections;
+  }
+
+  const vehicleKey = (vehicle || "").toLowerCase().replace(/\s+/g, "-");
+  const vehicleConfig = VEHICLE_CONFIGS[vehicleKey];
+
+  let extraInstructions = "";
+  if (vehicleConfig) {
+    extraInstructions = vehicleConfig.instruction;
+  }
+
+  overrides.customInstructions = `This is a demo conversation. The person is a potential customer for a ${niche || "coaching"} offer. ${extraInstructions}`.trim();
+
+  return overrides;
+}
+
 // ── Demo endpoint for website widget (no Instagram, just text) ──
 app.post("/demo/:clientId", async (req, res) => {
   // Allow CORS for the demo site
@@ -284,10 +481,22 @@ app.post("/demo/:clientId", async (req, res) => {
     return;
   }
 
-  const { session_id, message } = req.body;
+  const { session_id, message, niche, vehicle } = req.body;
   if (!session_id || !message) {
     res.status(400).json({ error: "session_id and message required" });
     return;
+  }
+
+  // Apply niche/vehicle overrides for the demo
+  const demoClient = { ...client };
+  if (niche || vehicle) {
+    const overrides = buildDemoOverrides(niche, vehicle);
+    if (overrides.audience) demoClient.audience = overrides.audience;
+    if (overrides.offers) demoClient.offers = overrides.offers;
+    if (overrides.qualification) demoClient.qualification = overrides.qualification;
+    if (overrides.objections) demoClient.objections = { ...demoClient.objections, ...overrides.objections };
+    if (overrides.socialProof) demoClient.socialProof = overrides.socialProof;
+    if (overrides.customInstructions) demoClient.customInstructions = overrides.customInstructions;
   }
 
   try {
@@ -296,7 +505,7 @@ app.post("/demo/:clientId", async (req, res) => {
       last_input_text: message,
     };
 
-    const { reply, intent, shouldShowBookingLink, suggestions } = await handleMessage(client, payload);
+    const { reply, intent, shouldShowBookingLink, suggestions } = await handleMessage(demoClient, payload);
 
     const parts = reply
       .split("|||")
