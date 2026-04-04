@@ -23,7 +23,7 @@ export function loadClient(clientId: string): ClientConfig | null {
     const client = JSON.parse(raw) as ClientConfig;
     clientCache.set(clientId, client);
     // Index by Instagram account ID for webhook lookups
-    if (client.instagram.accountId) {
+    if (client.instagram?.accountId) {
       igAccountIndex.set(client.instagram.accountId, clientId);
     }
     logger.info("Client loaded", { clientId, name: client.name });
@@ -43,7 +43,7 @@ export function findClientByIgAccount(igAccountId: string): ClientConfig | null 
   // Scan all clients if not indexed yet
   for (const id of listClients()) {
     const client = loadClient(id);
-    if (client && client.instagram.accountId === igAccountId) {
+    if (client && client.instagram?.accountId === igAccountId) {
       return client;
     }
   }

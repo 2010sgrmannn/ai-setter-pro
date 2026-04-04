@@ -104,8 +104,10 @@ async function processMessage(
     .map((s) => s.replace(/\n/g, " ").replace(/[—–-]/g, "").trim())
     .filter(Boolean);
 
+  const ig = client.instagram;
+
   // Send voice note first if needed
-  if (useVoice && client.instagram.accessToken) {
+  if (useVoice && ig?.accessToken && client.voice) {
     try {
       const ttsText = reply.replace(/\|\|\|/g, ". ").replace(/\s+/g, " ").trim();
       const audioPath = await generateSpeech(ttsText, client.voice.elevenLabsVoiceId, {
@@ -115,12 +117,7 @@ async function processMessage(
       });
       const filename = path.basename(audioPath);
       const audioUrl = `${config.baseUrl}/audio/${filename}`;
-      await sendInstagramAudio(
-        client.instagram.accountId,
-        client.instagram.accessToken,
-        senderId,
-        audioUrl
-      );
+      await sendInstagramAudio(ig.accountId, ig.accessToken, senderId, audioUrl);
       logger.info("Voice note sent", { clientId: client.id, senderId });
     } catch (err) {
       logger.error("Voice note failed", { clientId: client.id, error: (err as Error).message });
@@ -128,30 +125,23 @@ async function processMessage(
   }
 
   // Send text messages with natural delays
-  for (let i = 0; i < parts.length; i++) {
-    if (i > 0) {
-      // Show typing indicator + delay between messages (feels like real texting)
-      await sendTypingOn(client.instagram.accountId, client.instagram.accessToken, senderId);
-      await sleep(2000 + Math.random() * 3000); // 2-5 second random delay
+  if (ig?.accessToken) {
+    for (let i = 0; i < parts.length; i++) {
+      if (i > 0) {
+        await sendTypingOn(ig.accountId, ig.accessToken, senderId);
+        await sleep(2000 + Math.random() * 3000);
+      }
+      await sendInstagramText(ig.accountId, ig.accessToken, senderId, parts[i]);
     }
 
-    await sendInstagramText(
-      client.instagram.accountId,
-      client.instagram.accessToken,
-      senderId,
-      parts[i]
-    );
-  }
-
-  // Send booking link if closing
-  if (shouldShowBookingLink && client.bookingUrl) {
-    await sleep(2000);
-    await sendInstagramText(
-      client.instagram.accountId,
-      client.instagram.accessToken,
-      senderId,
-      client.bookingUrl
-    );
+    // Send relevant link if closing
+    if (shouldShowBookingLink) {
+      const link = client.links?.booking?.url || client.links?.vsl?.url || client.links?.payment?.url;
+      if (link) {
+        await sleep(2000);
+        await sendInstagramText(ig.accountId, ig.accessToken, senderId, link);
+      }
+    }
   }
 
   logger.info("Response complete", {
@@ -199,7 +189,7 @@ app.post("/demo/:clientId", async (req, res) => {
     res.json({
       messages: parts,
       intent,
-      booking_url: shouldShowBookingLink ? client.bookingUrl : null,
+      booking_url: shouldShowBookingLink ? (client.links?.booking?.url || client.links?.vsl?.url || null) : null,
     });
   } catch (error: any) {
     logger.error("Demo error", { clientId, error: error.message });

@@ -1,45 +1,71 @@
-// ── Client configuration ──
+// ── Client Playbook ──
+// Every field is optional except id, name, and personality.
+// The prompt builder skips missing sections. Clients can add whatever they need.
 
 export interface ClientConfig {
   id: string;
   name: string;
   brand: string;
-  personality: string;
-  voice: {
+  personality: string;           // free text: how they talk, their vibe, their energy
+
+  audience?: string;             // free text: who they sell to, what problems they have
+
+  // Offers — could be 1 or 10, each with its own context
+  offers?: Array<{
+    name: string;
+    price?: string;
+    description: string;
+    link?: string;
+    spotsAvailable?: string;     // e.g. "3 per month", "limited", "open"
+    whenToOffer?: string;        // e.g. "when they're ready to commit", "for budget-conscious leads"
+    sellingPoints?: string[];
+  }>;
+
+  // Qualification — what to find out before pitching (list of questions or criteria)
+  qualification?: string[];      // e.g. ["Can they commit 90 days?", "What's their current revenue?"]
+
+  // Objection handling — key = what they say, value = how to respond
+  objections?: Record<string, string>;
+
+  // Social proof — stories, testimonials, results
+  socialProof?: string[];
+
+  // Links — send these at the right moments (all optional)
+  links?: {
+    leadMagnet?: { url: string; description: string };
+    vsl?: { url: string; description: string };
+    booking?: { url: string; description: string };
+    payment?: { url: string; description: string };
+    [key: string]: { url: string; description: string } | undefined;  // extensible
+  };
+
+  // Custom instructions — anything else the client wants the AI to do or not do
+  customInstructions?: string;   // free text, injected directly into prompt
+
+  // Voice cloning
+  voice?: {
     elevenLabsVoiceId: string;
     stability: number;
     similarityBoost: number;
     style: number;
   };
-  instagram: {
+
+  // Instagram API
+  instagram?: {
     accessToken: string;
     accountId: string;
   };
-  offers: Offer[];
-  audience: string;
-  socialProof: string[];
-  objectionHandling: Record<string, string>;
-  bookingUrl: string;
-  rules: {
-    maxSentencesPerMessage: number;
-    lowercase: boolean;
-    useEmojis: boolean;
-    maxWordsPerPart: number;
+
+  // Conversation rules
+  rules?: {
+    maxSentencesPerMessage?: number;   // default 3
+    lowercase?: boolean;               // default true
+    useEmojis?: boolean;               // default false
+    maxWordsPerPart?: number;          // default 15
   };
 }
 
-export interface Offer {
-  name: string;
-  price: string;
-  duration: string;
-  description: string;
-  bookingUrl: string;
-  spotsPerMonth: number;
-  spotsBooked: number;
-  sellingPoints: string[];
-}
-
-// ── Webhook payload from ManyChat ──
+// ── Webhook payload ──
 
 export interface WebhookPayload {
   subscriber_id: string;
@@ -55,8 +81,6 @@ export interface WebhookPayload {
 // ── Conversation ──
 
 export type MessageHistory = Array<{ role: "user" | "assistant"; content: string }>;
-
-export type MessageCategory = "casual" | "potential" | "hot";
 
 export interface ConversationResult {
   reply: string;

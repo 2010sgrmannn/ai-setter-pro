@@ -4,20 +4,19 @@ import path from "path";
 import { config } from "./config";
 import { logger } from "./logger";
 import { buildSystemPrompt } from "./prompt";
-import { categorizeMessage, getRandomCasualReply, getRandomProbe } from "./categorize";
 import { ClientConfig, WebhookPayload, MessageHistory, ConversationResult } from "./types";
 
 const anthropic = new Anthropic({ apiKey: config.anthropic.apiKey });
 
-// ── History management (per client) ──
+// ── History ──
 
 const HISTORY_DIR = path.resolve(__dirname, "..", "history");
 if (!fs.existsSync(HISTORY_DIR)) fs.mkdirSync(HISTORY_DIR, { recursive: true });
 
 function historyPath(clientId: string, subscriberId: string): string {
-  const clientDir = path.join(HISTORY_DIR, clientId);
-  if (!fs.existsSync(clientDir)) fs.mkdirSync(clientDir, { recursive: true });
-  return path.join(clientDir, `${subscriberId}.json`);
+  const dir = path.join(HISTORY_DIR, clientId);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  return path.join(dir, `${subscriberId}.json`);
 }
 
 function loadHistory(clientId: string, subscriberId: string): MessageHistory {
@@ -32,73 +31,38 @@ function saveHistory(clientId: string, subscriberId: string, history: MessageHis
   fs.writeFileSync(historyPath(clientId, subscriberId), JSON.stringify(history));
 }
 
-// ── Probe tracking ──
+// ── Voice strategy ──
 
-const testedForIntent = new Set<string>();
 const gotRandomVoice = new Set<string>();
-
-function shouldProbe(key: string, messageCount: number): boolean {
-  if (messageCount >= 2 && !testedForIntent.has(key)) {
-    testedForIntent.add(key);
-    return true;
-  }
-  return false;
-}
-
-// ── Voice note strategy ──
 
 function shouldUseVoice(
   subscriberId: string,
   reply: string,
   userMessage: string,
   history: MessageHistory,
-  shouldShowBookingLink: boolean
+  shouldShowLink: boolean
 ): boolean {
-  const replyLower = reply.toLowerCase();
+  const r = reply.toLowerCase();
   const msgCount = history.filter((m) => m.role === "assistant").length;
-  const replyIsSubstantial = reply.split("|||").length >= 3 || reply.length > 150;
+  const substantial = reply.split("|||").length >= 3 || reply.length > 150;
 
-  // 1. Voice when pitching the offer
-  const pitchingOffer =
-    /\b(private call|1 on 1|one on one|60 minute|your exact situation|break down what|look at your|specific situation|send you the (details|link)|want me to (check|send|drop)|spot open|spots? (left|available|this month)|program|package|session with me)\b/i;
-  if (pitchingOffer.test(replyLower)) return true;
+  // Voice when pitching the offer
+  if (/\b(private (call|group|coaching)|1 on 1|your exact situation|send you the (details|link)|want me to (check|send|drop)|spot(s?) (open|left|available)|recorded a (short|quick|plain) video|drop you the link)\b/i.test(r)) return true;
 
-  // 2. Voice when closing
-  if (shouldShowBookingLink) return true;
+  // Voice when closing
+  if (shouldShowLink) return true;
 
-  // 3. Voice on first deep empathetic reply
-  const sheIsVenting = /\b(hurt|confused|lost|crying|cries|heartbroken|leaving|left me|broke up|cheated|ghosted|begging|desperate|scared|alone|broken|stuck|pain|suffering|overwhelm|exhausted|drained|anxiety|depression)\b/i.test(userMessage);
-  if (sheIsVenting && replyIsSubstantial && msgCount <= 3) return true;
+  // Voice on first deep empathetic reply
+  const emotional = /\b(hurt|confused|lost|crying|cries|heartbroken|leaving|broke up|cheated|ghosted|begging|desperate|scared|alone|broken|stuck|pain|suffering|overwhelm|exhausted|drained|anxiety|frustrated)\b/i.test(userMessage);
+  if (emotional && substantial && msgCount <= 3) return true;
 
-  // 4. One random voice note mid-conversation (40% chance, once per subscriber)
-  if (
-    msgCount >= 4 &&
-    msgCount <= 8 &&
-    replyIsSubstantial &&
-    !gotRandomVoice.has(subscriberId) &&
-    Math.random() < 0.4
-  ) {
+  // One random voice mid-convo (40% chance, once per subscriber)
+  if (msgCount >= 4 && msgCount <= 8 && substantial && !gotRandomVoice.has(subscriberId) && Math.random() < 0.4) {
     gotRandomVoice.add(subscriberId);
     return true;
   }
 
   return false;
-}
-
-// ── Intent classification ──
-
-function classifyIntent(msg: string): string {
-  const m = msg.toLowerCase();
-  if (/\b(yes|yeah|sure|ok|send|book|ready|sign me up|let'?s do|i want|please)\b/i.test(m)) return "ready_to_book";
-  if (/\b(how much|price|cost|expensive|afford|money)\b/i.test(m)) return "price_question";
-  if (/\b(no thanks|not interested|stop|unsubscribe|leave me)\b/i.test(m)) return "not_interested";
-  if (/\b(think about|not sure|maybe|later|need time)\b/i.test(m)) return "needs_time";
-  if (/\b(coach|program|offer|work with|help me|session|1.on.1)\b/i.test(m)) return "coaching_inquiry";
-  if (/\b(why do|how do|what does|can you explain|question)\b/i.test(m)) return "question";
-  if (/\b(hurt|confused|lost|don'?t know|frustrated|sad|crying|broke|alone|scared)\b/i.test(m)) return "venting";
-  if (/\b(hi|hey|hello|hii+|yo|sup|what'?s up)\b/i.test(m)) return "greeting";
-  if (/\b(thank|amazing|changed|helped|worked|love|grateful)\b/i.test(m)) return "testimonial";
-  return "engaged";
 }
 
 // ── Main handler ──
@@ -109,42 +73,20 @@ export async function handleMessage(
 ): Promise<ConversationResult> {
   const subscriberId = payload.subscriber_id;
   const firstName = payload.first_name || "there";
-  const userMessage = (payload.last_input_text || "")
-    .replace(/\b(workflow|test)\b/gi, "")
-    .replace(/[\u2018\u2019\u201C\u201D]/g, "'")
-    .trim();
+  const userMessage = (payload.last_input_text || "").trim();
 
   let history = loadHistory(client.id, subscriberId);
   history.push({ role: "user", content: userMessage });
-
   if (history.length > 30) history = history.slice(-20);
 
-  const category = categorizeMessage(userMessage, history);
-  logger.info("Message categorized", { clientId: client.id, subscriberId, category });
-
-  // CASUAL
-  if (category === "casual") {
-    const casualReply = getRandomCasualReply();
-    history.push({ role: "assistant", content: casualReply });
-    saveHistory(client.id, subscriberId, history);
-
-    const probeKey = `${client.id}:${subscriberId}`;
-    if (shouldProbe(probeKey, history.filter((m) => m.role === "user").length)) {
-      return { reply: getRandomProbe(), intent: "casual_probe", shouldShowBookingLink: false, useVoice: false };
-    }
-
-    return { reply: casualReply, intent: "casual", shouldShowBookingLink: false, useVoice: false };
-  }
-
-  // POTENTIAL or HOT — fire up Claude
-  logger.info("Sending to Claude", { clientId: client.id, subscriberId, category });
+  logger.info("Processing message", { clientId: client.id, subscriberId, msgCount: history.length });
 
   try {
     const systemPrompt = buildSystemPrompt(client, firstName);
 
     const response = await anthropic.messages.create({
       model: config.anthropic.model,
-      max_tokens: 150,
+      max_tokens: 200,
       system: systemPrompt,
       messages: history,
     });
@@ -156,21 +98,37 @@ export async function handleMessage(
     history.push({ role: "assistant", content: reply });
     saveHistory(client.id, subscriberId, history);
 
-    // Detect booking signals
-    const bookingSignals = /\b(send you the (booking |)link|reserve.*(spot|slot)|book.*(in|call|that)|grab.*(time|slot)|link (right now|below|here))\b/i;
-    const sheConfirmed = /\b(yes|yeah|yep|sure|okay|ok|definitely|absolutely|please|i'?d love|i want|let'?s|send it)\b/i;
-    const shouldShowBookingLink = bookingSignals.test(reply) || (sheConfirmed.test(userMessage) && history.length >= 4);
+    // Detect if AI is directing them to a link
+    const linkSignals = /\b(send you the (link|details|video)|drop you the link|here'?s the link|grab.*(spot|slot)|book.*(in|call|that)|cool if i (send|drop)|want me to send)\b/i;
+    const theyConfirmed = /\b(yes|yeah|yep|sure|okay|ok|definitely|absolutely|please|i'?d love|i want|let'?s|send it|i'?m in|drop it|go ahead)\b/i;
+    const shouldShowBookingLink = linkSignals.test(reply) || (theyConfirmed.test(userMessage) && history.length >= 6);
+
+    const useVoice = client.voice
+      ? shouldUseVoice(subscriberId, reply, userMessage, history, shouldShowBookingLink)
+      : false;
 
     const intent = classifyIntent(userMessage);
-    const useVoice = shouldUseVoice(subscriberId, reply, userMessage, history, shouldShowBookingLink);
 
-    logger.info("Claude responded", { clientId: client.id, subscriberId, intent, useVoice, shouldShowBookingLink });
+    logger.info("Reply generated", { clientId: client.id, subscriberId, intent, useVoice, shouldShowBookingLink });
 
     return { reply, intent, shouldShowBookingLink, useVoice };
   } catch (error: any) {
-    logger.error("Anthropic API error", { clientId: client.id, message: error.message });
+    logger.error("AI error", { clientId: client.id, message: error.message });
     throw error;
   }
+}
+
+function classifyIntent(msg: string): string {
+  const m = msg.toLowerCase();
+  if (/\b(yes|yeah|sure|ok|send|book|ready|sign me up|i'?m in|let'?s do|i want|please)\b/i.test(m)) return "ready";
+  if (/\b(how much|price|cost|expensive|afford|money|investment)\b/i.test(m)) return "price";
+  if (/\b(no thanks|not interested|stop|unsubscribe|leave me|nah|pass)\b/i.test(m)) return "not_interested";
+  if (/\b(think about|not sure|maybe|later|need time|let me)\b/i.test(m)) return "needs_time";
+  if (/\b(coach|program|offer|work with|help me|session|1.on.1|group|mastermind)\b/i.test(m)) return "inquiry";
+  if (/\b(hurt|confused|lost|frustrated|sad|crying|broke|alone|scared|stuck|overwhelm)\b/i.test(m)) return "emotional";
+  if (/\b(hi|hey|hello|yo|sup|what'?s up)\b/i.test(m)) return "greeting";
+  if (/\b(thank|amazing|changed|helped|worked|love|grateful)\b/i.test(m)) return "positive";
+  return "engaged";
 }
 
 export function clearHistory(clientId: string, subscriberId: string): void {
