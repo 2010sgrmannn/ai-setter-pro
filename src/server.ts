@@ -3,7 +3,7 @@ import path from "path";
 import { config } from "./config";
 import { logger } from "./logger";
 import { loadClient, reloadClient, listClients, findClientByIgAccount, loadAllClients } from "./clients";
-import { handleMessage, clearHistory } from "./conversation";
+import { handleMessage, clearHistory, conversationHasHistory } from "./conversation";
 import { generateSpeech, cleanupAudio } from "./elevenlabs";
 import { sendInstagramText, sendInstagramAudio, sendTypingOn, sleep } from "./instagram";
 import { WebhookPayload } from "./types";
@@ -63,6 +63,18 @@ app.post("/webhook", async (req, res) => {
         if (!client) {
           logger.error("No client found for IG account", { igAccountId });
           continue;
+        }
+
+        // Check trigger keywords — if configured, only respond to matching DMs
+        // Once a conversation exists (user already triggered once), always respond
+        if (client.triggerKeywords?.length) {
+          const msgLower = messageText.toLowerCase();
+          const hasKeyword = client.triggerKeywords.some((kw) => msgLower.includes(kw.toLowerCase()));
+          const hasHistory = conversationHasHistory(client.id, senderId);
+          if (!hasKeyword && !hasHistory) {
+            logger.info("Skipping DM — no trigger keyword and no existing conversation", { clientId: client.id, senderId, text: messageText });
+            continue;
+          }
         }
 
         // Process the message asynchronously (don't block the webhook response)
@@ -154,6 +166,102 @@ async function processMessage(
   });
 }
 
+// ── Dynamic suggested replies based on conversation context ──
+function getSuggestions(intent: string, aiReply: string, showBooking: boolean): string[] {
+  const r = aiReply.toLowerCase();
+
+  // AI asked a question — suggest answers
+  if (r.includes("what do you") || r.includes("what's your") || r.includes("where's your") || r.includes("tell me about")) {
+    return [
+      "I run an agency doing about $10k/mo",
+      "I'm a coach but struggling to get clients",
+      "honestly I'm just getting started",
+    ];
+  }
+
+  if (r.includes("how long") || r.includes("how many")) {
+    return [
+      "about 6 months now",
+      "over a year, maybe two",
+      "just started a few weeks ago",
+    ];
+  }
+
+  if (r.includes("what do you think is missing") || r.includes("holding you back") || r.includes("bottleneck")) {
+    return [
+      "I think it's my sales process",
+      "I don't have enough leads coming in",
+      "honestly I'm not sure, that's why I'm here",
+    ];
+  }
+
+  if (r.includes("where") && (r.includes("want it to be") || r.includes("want to be") || r.includes("goal"))) {
+    return [
+      "I want to hit $50k/mo consistently",
+      "I just want to replace my 9-5 income",
+      "$100k months, that's the goal",
+    ];
+  }
+
+  if (r.includes("do you want") && r.includes("help")) {
+    return [
+      "yeah for sure, what do you have?",
+      "depends, what does it look like?",
+      "I'm open to it, tell me more",
+    ];
+  }
+
+  if (r.includes("cool if i") || r.includes("want me to send") || r.includes("drop you the link") || r.includes("want the link")) {
+    return [
+      "yeah send it over!",
+      "sure, drop the link",
+      "how much is it first?",
+    ];
+  }
+
+  if (showBooking) {
+    return [
+      "just booked, see you there!",
+      "what exactly happens on the call?",
+      "I need to check my schedule first",
+    ];
+  }
+
+  // Price/cost questions from the AI
+  if (intent === "price") {
+    return [
+      "okay that makes sense",
+      "is there a payment plan?",
+      "I need to think about it",
+    ];
+  }
+
+  // After AI shared social proof or pitched
+  if (r.includes("client") || r.includes("helped") || r.includes("results")) {
+    return [
+      "that's impressive, tell me more",
+      "how long did that take them?",
+      "would that work for my situation?",
+    ];
+  }
+
+  // AI greeted or acknowledged
+  if (r.includes("appreciate") || r.includes("cool") || r.includes("thanks for")) {
+    return [
+      "I heard about your elite program",
+      "I saw your content and want to learn more",
+      "a friend referred me to you",
+    ];
+  }
+
+  // Default suggestions
+  return [
+    "tell me more about what you do",
+    "how much does it cost?",
+    "I'm interested but not sure yet",
+  ];
+}
+
 // ── Demo endpoint for website widget (no Instagram, just text) ──
 app.post("/demo/:clientId", async (req, res) => {
   // Allow CORS for the demo site
@@ -179,7 +287,7 @@ app.post("/demo/:clientId", async (req, res) => {
       last_input_text: message,
     };
 
-    const { reply, intent, shouldShowBookingLink } = await handleMessage(client, payload);
+    const { reply, intent, shouldShowBookingLink, suggestions } = await handleMessage(client, payload);
 
     const parts = reply
       .split("|||")
@@ -190,6 +298,7 @@ app.post("/demo/:clientId", async (req, res) => {
       messages: parts,
       intent,
       booking_url: shouldShowBookingLink ? (client.links?.booking?.url || client.links?.vsl?.url || null) : null,
+      suggestions: suggestions.length ? suggestions : getSuggestions(intent, reply, shouldShowBookingLink),
     });
   } catch (error: any) {
     logger.error("Demo error", { clientId, error: error.message });

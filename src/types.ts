@@ -56,6 +56,9 @@ export interface ClientConfig {
     accountId: string;
   };
 
+  // Trigger keywords — if set, only respond to DMs containing one of these words
+  triggerKeywords?: string[];
+
   // Conversation rules
   rules?: {
     maxSentencesPerMessage?: number;   // default 3
@@ -87,4 +90,5 @@ export interface ConversationResult {
   intent: string;
   shouldShowBookingLink: boolean;
   useVoice: boolean;
+  suggestions: string[];
 }

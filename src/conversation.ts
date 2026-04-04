@@ -91,10 +91,19 @@ export async function handleMessage(
       messages: history,
     });
 
-    const reply = response.content[0].type === "text"
+    let rawReply = response.content[0].type === "text"
       ? response.content[0].text
       : "hey sorry can you say that again?";
 
+    // Parse suggestions from the reply
+    let suggestions: string[] = [];
+    const sugMatch = rawReply.match(/\[SUGGESTIONS\]\s*(.+)$/im);
+    if (sugMatch) {
+      suggestions = sugMatch[1].split("|").map((s) => s.trim()).filter(Boolean).slice(0, 3);
+      rawReply = rawReply.replace(/\[SUGGESTIONS\].*$/im, "").trim();
+    }
+
+    const reply = rawReply;
     history.push({ role: "assistant", content: reply });
     saveHistory(client.id, subscriberId, history);
 
@@ -111,7 +120,7 @@ export async function handleMessage(
 
     logger.info("Reply generated", { clientId: client.id, subscriberId, intent, useVoice, shouldShowBookingLink });
 
-    return { reply, intent, shouldShowBookingLink, useVoice };
+    return { reply, intent, shouldShowBookingLink, useVoice, suggestions };
   } catch (error: any) {
     logger.error("AI error", { clientId: client.id, message: error.message });
     throw error;
@@ -129,6 +138,10 @@ function classifyIntent(msg: string): string {
   if (/\b(hi|hey|hello|yo|sup|what'?s up)\b/i.test(m)) return "greeting";
   if (/\b(thank|amazing|changed|helped|worked|love|grateful)\b/i.test(m)) return "positive";
   return "engaged";
+}
+
+export function conversationHasHistory(clientId: string, subscriberId: string): boolean {
+  return loadHistory(clientId, subscriberId).length > 0;
 }
 
 export function clearHistory(clientId: string, subscriberId: string): void {
