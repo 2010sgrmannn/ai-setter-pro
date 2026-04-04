@@ -25,6 +25,7 @@ export function loadClient(clientId: string): ClientConfig | null {
     // Index by Instagram account ID for webhook lookups
     if (client.instagram?.accountId) {
       igAccountIndex.set(client.instagram.accountId, clientId);
+      logger.info("Indexed IG account", { clientId, igAccountId: client.instagram.accountId });
     }
     logger.info("Client loaded", { clientId, name: client.name });
     return client;
