@@ -41,6 +41,14 @@ export function findClientByIgAccount(igAccountId: string): ClientConfig | null 
   const clientId = igAccountIndex.get(igAccountId);
   if (clientId) return loadClient(clientId);
 
+  // Debug: log what's in the index vs what we're looking for
+  const indexEntries = Array.from(igAccountIndex.entries());
+  logger.info("IG account lookup miss", {
+    lookingFor: igAccountId,
+    lookingForLength: igAccountId.length,
+    indexContents: indexEntries.map(([k, v]) => ({ id: k, idLength: k.length, client: v })),
+  });
+
   // Scan all clients if not indexed yet
   for (const id of listClients()) {
     const client = loadClient(id);
