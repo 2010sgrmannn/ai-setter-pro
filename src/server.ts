@@ -136,21 +136,30 @@ async function processMessage(
     }
   }
 
-  // Send text messages with natural delays
+  // Send text messages with natural delays based on message length
   if (ig?.accessToken) {
+    // Initial "reading" delay based on how long the user's message was
+    const readDelay = Math.min(messageText.length * 50, 4000) + 1000;
+    await sendTypingOn(ig.accountId, ig.accessToken, senderId);
+    await sleep(readDelay);
+
     for (let i = 0; i < parts.length; i++) {
       if (i > 0) {
+        // "Typing" delay based on how long this reply part is
+        const typeDelay = Math.min(parts[i].length * 40, 5000) + 1500;
         await sendTypingOn(ig.accountId, ig.accessToken, senderId);
-        await sleep(2000 + Math.random() * 3000);
+        await sleep(typeDelay);
       }
       await sendInstagramText(ig.accountId, ig.accessToken, senderId, parts[i]);
     }
 
-    // Send relevant link if closing
-    if (shouldShowBookingLink) {
+    // Only send booking link when user explicitly confirmed they want it
+    const userConfirmed = /\b(yes|yeah|yep|sure|ok|send it|drop it|i'm in|let's go|go ahead|send me|drop me|i want)\b/i.test(messageText);
+    if (shouldShowBookingLink && userConfirmed) {
       const link = client.links?.booking?.url || client.links?.vsl?.url || client.links?.payment?.url;
       if (link) {
-        await sleep(2000);
+        await sendTypingOn(ig.accountId, ig.accessToken, senderId);
+        await sleep(2000 + Math.random() * 2000);
         await sendInstagramText(ig.accountId, ig.accessToken, senderId, link);
       }
     }
