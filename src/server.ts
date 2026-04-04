@@ -164,6 +164,61 @@ async function processMessage(
   });
 }
 
+// ── Demo endpoint for website widget (no Instagram, just text) ──
+app.post("/demo/:clientId", async (req, res) => {
+  // Allow CORS for the demo site
+  res.header("Access-Control-Allow-Origin", "*");
+  res.header("Access-Control-Allow-Headers", "Content-Type");
+
+  const clientId = req.params.clientId;
+  const client = loadClient(clientId);
+  if (!client) {
+    res.status(404).json({ error: "Unknown client" });
+    return;
+  }
+
+  const { session_id, message } = req.body;
+  if (!session_id || !message) {
+    res.status(400).json({ error: "session_id and message required" });
+    return;
+  }
+
+  try {
+    const payload: WebhookPayload = {
+      subscriber_id: `demo_${session_id}`,
+      last_input_text: message,
+    };
+
+    const { reply, intent, shouldShowBookingLink } = await handleMessage(client, payload);
+
+    const parts = reply
+      .split("|||")
+      .map((s) => s.replace(/\n/g, " ").replace(/[—–-]/g, "").trim())
+      .filter(Boolean);
+
+    res.json({
+      messages: parts,
+      intent,
+      booking_url: shouldShowBookingLink ? client.bookingUrl : null,
+    });
+  } catch (error: any) {
+    logger.error("Demo error", { clientId, error: error.message });
+    res.json({
+      messages: ["hey give me one sec, something glitched. try again!"],
+      intent: "error",
+      booking_url: null,
+    });
+  }
+});
+
+// CORS preflight for demo
+app.options("/demo/:clientId", (_req, res) => {
+  res.header("Access-Control-Allow-Origin", "*");
+  res.header("Access-Control-Allow-Headers", "Content-Type");
+  res.header("Access-Control-Allow-Methods", "POST");
+  res.sendStatus(204);
+});
+
 // ── Admin endpoints ──
 
 // Reload client config without restart
