@@ -5,6 +5,7 @@ export const config = {
   port: parseInt(process.env.PORT || "3001", 10),
   baseUrl: process.env.BASE_URL || "http://localhost:3001",
 
+  // Shared across all clients
   anthropic: {
     apiKey: process.env.ANTHROPIC_API_KEY || "",
     model: "claude-sonnet-4-20250514",
@@ -15,4 +16,7 @@ export const config = {
     modelId: "eleven_multilingual_v2",
     baseUrl: "https://api.elevenlabs.io/v1",
   },
+
+  // Meta webhook verification token (you choose this, must match what you set in Meta)
+  webhookVerifyToken: process.env.WEBHOOK_VERIFY_TOKEN || "ai-setter-pro-verify",
 };

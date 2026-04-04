@@ -2,10 +2,10 @@ import express from "express";
 import path from "path";
 import { config } from "./config";
 import { logger } from "./logger";
-import { loadClient, reloadClient, listClients } from "./clients";
+import { loadClient, reloadClient, listClients, findClientByIgAccount, loadAllClients } from "./clients";
 import { handleMessage, clearHistory } from "./conversation";
 import { generateSpeech, cleanupAudio } from "./elevenlabs";
-import { sendInstagramAudio } from "./instagram";
+import { sendInstagramText, sendInstagramAudio, sendTypingOn, sleep } from "./instagram";
 import { WebhookPayload } from "./types";
 
 const app = express();
@@ -19,83 +19,152 @@ app.get("/health", (_req, res) => {
   res.json({ status: "ok", clients: listClients(), timestamp: new Date().toISOString() });
 });
 
-// Main webhook — one per client
-// ManyChat External Request URL: https://your-domain.com/webhook/clientId
-app.post("/webhook/:clientId", async (req, res) => {
-  const startTime = Date.now();
-  const clientId = req.params.clientId;
+// ── Meta Webhook Verification ──
+// When you configure the webhook in Meta Developer, it sends a GET request to verify
+app.get("/webhook", (req, res) => {
+  const mode = req.query["hub.mode"];
+  const token = req.query["hub.verify_token"];
+  const challenge = req.query["hub.challenge"];
 
-  try {
-    const client = loadClient(clientId);
-    if (!client) {
-      logger.error("Unknown client", { clientId });
-      res.status(404).json({ error: "Unknown client" });
-      return;
-    }
-
-    const payload = req.body as WebhookPayload;
-    logger.info("Webhook received", {
-      clientId,
-      subscriberId: payload.subscriber_id,
-      message: payload.last_input_text,
-    });
-
-    const { reply, intent, shouldShowBookingLink, useVoice } = await handleMessage(client, payload);
-
-    // Send voice note via Instagram Graph API if needed
-    if (useVoice && payload.ig_scoped_id && client.instagram.accessToken) {
-      try {
-        const ttsText = reply.replace(/\|\|\|/g, ". ").replace(/\s+/g, " ").trim();
-        const audioPath = await generateSpeech(ttsText, client.voice.elevenLabsVoiceId, {
-          stability: client.voice.stability,
-          similarityBoost: client.voice.similarityBoost,
-          style: client.voice.style,
-        });
-        const filename = path.basename(audioPath);
-        const audioUrl = `${config.baseUrl}/audio/${filename}`;
-        await sendInstagramAudio(
-          client.instagram.accountId,
-          client.instagram.accessToken,
-          payload.ig_scoped_id,
-          audioUrl
-        );
-        logger.info("Voice note sent", { clientId, subscriberId: payload.subscriber_id });
-      } catch (err) {
-        logger.error("Voice note failed", { clientId, error: (err as Error).message });
-      }
-    }
-
-    // Split reply for ManyChat text messages
-    const parts = reply
-      .split("|||")
-      .map((s) => s.replace(/\n/g, " ").replace(/[—–-]/g, "").trim())
-      .filter(Boolean);
-
-    const response = {
-      reply_1: parts[0] || "",
-      reply_2: parts[1] || "__skip__",
-      reply_3: parts[2] || "__skip__",
-      reply_4: parts[3] || "__skip__",
-      reply_5: parts[4] || "__skip__",
-      intent,
-      show_booking: shouldShowBookingLink,
-    };
-
-    logger.info("Response sent", { clientId, intent, useVoice, duration: Date.now() - startTime });
-    res.json(response);
-  } catch (error: any) {
-    logger.error("Webhook error", { clientId, error: error.message });
-    res.json({
-      reply_1: "hey give me one sec, something glitched. try sending that again!",
-      reply_2: "__skip__",
-      reply_3: "__skip__",
-      reply_4: "__skip__",
-      reply_5: "__skip__",
-      intent: "error",
-      show_booking: false,
-    });
+  if (mode === "subscribe" && token === config.webhookVerifyToken) {
+    logger.info("Webhook verified");
+    res.status(200).send(challenge);
+  } else {
+    logger.error("Webhook verification failed", { mode, token });
+    res.sendStatus(403);
   }
 });
+
+// ── Meta Webhook — Receives all incoming Instagram DMs ──
+app.post("/webhook", async (req, res) => {
+  // Always respond 200 immediately — Meta requires this within 5 seconds
+  res.sendStatus(200);
+
+  try {
+    const body = req.body;
+
+    if (body.object !== "instagram") return;
+
+    for (const entry of body.entry || []) {
+      for (const event of entry.messaging || []) {
+        // Skip non-message events (reads, deliveries, echoes)
+        if (!event.message || event.message.is_echo) continue;
+
+        const igAccountId = entry.id; // The Instagram account that received the DM
+        const senderId = event.sender.id; // The person who sent the DM (IGSID)
+        const messageText = event.message.text || "";
+
+        if (!messageText.trim()) continue; // Skip non-text messages (stickers, reactions, etc.)
+
+        logger.info("DM received", { igAccountId, senderId, text: messageText });
+
+        // Find which client this Instagram account belongs to
+        const client = findClientByIgAccount(igAccountId);
+        if (!client) {
+          logger.error("No client found for IG account", { igAccountId });
+          continue;
+        }
+
+        // Process the message asynchronously (don't block the webhook response)
+        processMessage(client, senderId, messageText).catch((err) => {
+          logger.error("Message processing failed", {
+            clientId: client.id,
+            senderId,
+            error: err.message,
+          });
+        });
+      }
+    }
+  } catch (error: any) {
+    logger.error("Webhook processing error", { error: error.message });
+  }
+});
+
+// ── Process a single incoming message ──
+async function processMessage(
+  client: ReturnType<typeof loadClient> & {},
+  senderId: string,
+  messageText: string
+): Promise<void> {
+  const startTime = Date.now();
+
+  // Build payload (same format the conversation engine expects)
+  const payload: WebhookPayload = {
+    subscriber_id: senderId,
+    ig_scoped_id: senderId, // On Graph API, sender ID IS the IGSID
+    last_input_text: messageText,
+  };
+
+  // Get AI response
+  const { reply, intent, shouldShowBookingLink, useVoice } = await handleMessage(client, payload);
+
+  // Split reply into parts
+  const parts = reply
+    .split("|||")
+    .map((s) => s.replace(/\n/g, " ").replace(/[—–-]/g, "").trim())
+    .filter(Boolean);
+
+  // Send voice note first if needed
+  if (useVoice && client.instagram.accessToken) {
+    try {
+      const ttsText = reply.replace(/\|\|\|/g, ". ").replace(/\s+/g, " ").trim();
+      const audioPath = await generateSpeech(ttsText, client.voice.elevenLabsVoiceId, {
+        stability: client.voice.stability,
+        similarityBoost: client.voice.similarityBoost,
+        style: client.voice.style,
+      });
+      const filename = path.basename(audioPath);
+      const audioUrl = `${config.baseUrl}/audio/${filename}`;
+      await sendInstagramAudio(
+        client.instagram.accountId,
+        client.instagram.accessToken,
+        senderId,
+        audioUrl
+      );
+      logger.info("Voice note sent", { clientId: client.id, senderId });
+    } catch (err) {
+      logger.error("Voice note failed", { clientId: client.id, error: (err as Error).message });
+    }
+  }
+
+  // Send text messages with natural delays
+  for (let i = 0; i < parts.length; i++) {
+    if (i > 0) {
+      // Show typing indicator + delay between messages (feels like real texting)
+      await sendTypingOn(client.instagram.accountId, client.instagram.accessToken, senderId);
+      await sleep(2000 + Math.random() * 3000); // 2-5 second random delay
+    }
+
+    await sendInstagramText(
+      client.instagram.accountId,
+      client.instagram.accessToken,
+      senderId,
+      parts[i]
+    );
+  }
+
+  // Send booking link if closing
+  if (shouldShowBookingLink && client.bookingUrl) {
+    await sleep(2000);
+    await sendInstagramText(
+      client.instagram.accountId,
+      client.instagram.accessToken,
+      senderId,
+      client.bookingUrl
+    );
+  }
+
+  logger.info("Response complete", {
+    clientId: client.id,
+    senderId,
+    intent,
+    useVoice,
+    parts: parts.length,
+    duration: Date.now() - startTime,
+  });
+}
+
+// ── Admin endpoints ──
 
 // Reload client config without restart
 app.post("/reload/:clientId", (req, res) => {
@@ -112,10 +181,13 @@ app.post("/reset/:clientId/:subscriberId", (req, res) => {
 // Cleanup old audio every 30 min
 setInterval(cleanupAudio, 30 * 60 * 1000);
 
+// Load all clients on startup
+loadAllClients();
+
 app.listen(config.port, () => {
   logger.info(`AI Setter Pro running on port ${config.port}`);
   logger.info(`Clients: ${listClients().join(", ") || "none"}`);
-  logger.info(`Webhook pattern: POST ${config.baseUrl}/webhook/:clientId`);
+  logger.info(`Webhook: ${config.baseUrl}/webhook`);
 });
 
 export default app;
