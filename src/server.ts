@@ -72,6 +72,31 @@ function flushMessages(key: string): void {
   });
 }
 
+// ── Message filter — skip junk that wastes the 200 msg/hr IG limit ──
+
+function isJunkMessage(text: string, event: any): boolean {
+  const t = text.trim();
+
+  // Story replies — IG sends these with a reply_to.story field
+  if (event.message?.reply_to?.story) return true;
+
+  // Empty or too short to be meaningful
+  if (t.length < 2) return true;
+
+  // Pure emoji messages (no actual text)
+  const withoutEmoji = t.replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}\u200d\uFE0F]/gu, "").trim();
+  if (withoutEmoji.length === 0) return true;
+
+  // Low-value one-word reactions
+  const junkPatterns = /^(lol|lmao|haha|hahaha|ha|😂|🤣|💀|😭|ok|k|ye|yea|yh|bet|fr|nah|damn|bruh|bro|yo|sup|hey|hi|hello|facts|cap|w|l|real|true|nice|cool|wow|fire|lit|vibes|mood|same|ikr|omg|no way|sheesh|ayo|word|aight)$/i;
+  if (junkPatterns.test(t)) return true;
+
+  // Very short messages that are just reactions (under 4 chars)
+  if (t.length <= 3 && !(/\?/.test(t))) return true;
+
+  return false;
+}
+
 // ── Meta Webhook — Receives all incoming Instagram DMs ──
 app.post("/webhook", async (req, res) => {
   // Always respond 200 immediately — Meta requires this within 5 seconds
@@ -112,6 +137,13 @@ app.post("/webhook", async (req, res) => {
             logger.info("Skipping DM — no trigger keyword and no existing conversation", { clientId: client.id, senderId, text: messageText });
             continue;
           }
+        }
+
+        // Skip junk messages (story replies, emoji reactions, "lol", etc.)
+        // But always respond if we're already in a conversation with them
+        if (isJunkMessage(messageText, event) && !conversationHasHistory(client.id, senderId)) {
+          logger.info("Skipping junk DM — no lead potential", { clientId: client.id, senderId, text: messageText });
+          continue;
         }
 
         // Queue the message — if they send multiple fast, we combine and reply once
