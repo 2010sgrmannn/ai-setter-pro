@@ -1,142 +1,173 @@
-# AI Setter Pro — Onboarding Flowchart
+# AI Setter Pro — System Flowcharts
 
-Paste the code blocks below into https://mermaid.live to see the visual diagrams.
+Paste the code blocks below into https://mermaid.live to see the visual diagrams. They also render automatically on GitHub.
 
 ---
 
-## 1. Full Onboarding Process
+## 1. How a DM Flows Through the System
 
 ```mermaid
 flowchart TD
-    START([🎯 New Client]) --> COLLECT
+    USER([User sends DM\non Instagram]) --> WEBHOOK[Instagram sends\nwebhook to server]
 
-    subgraph PHASE1["PHASE 1: Collect Info"]
-        COLLECT[Collect from client:\nName, Brand, IG Login\nVoice Sample, Offers\nAudience, Testimonials\nObjections, Personality]
-    end
+    WEBHOOK --> ECHO{Is it an echo\nor non-text?}
+    ECHO -->|Yes| SKIP([Ignore])
+    ECHO -->|No| CLIENT{Find client\nby IG account}
 
-    PHASE1 --> VOICE
+    CLIENT -->|Not found| SKIP2([Ignore])
+    CLIENT -->|Found| TRIGGER{Trigger keywords\nconfigured?}
 
-    subgraph PHASE2["PHASE 2: Voice Cloning"]
-        VOICE[Upload voice sample\nto ElevenLabs] --> VOICEID[Copy Voice ID\nTest in playground\nAdjust stability/similarity]
-    end
+    TRIGGER -->|Yes| KWCHECK{Message has\nkeyword or\nexisting convo?}
+    KWCHECK -->|No| SKIP3([Ignore])
+    KWCHECK -->|Yes| JUNK
+    TRIGGER -->|No| JUNK
 
-    PHASE2 --> META
+    JUNK{Junk message?\nStory reply / emoji\n/ lol / hey}
+    JUNK -->|Yes + no history| SKIP4([Ignore\nSave rate limit])
+    JUNK -->|No or has history| DEBOUNCE
 
-    subgraph PHASE3["PHASE 3: Meta Developer Setup"]
-        META[Log into client's Facebook\ndevelopers.facebook.com/apps] --> CREATEAPP[Create App\nType: Business]
-        CREATEAPP --> USECASE[Add use case:\nManage messaging &\ncontent on Instagram]
-        USECASE --> PERMS[Verify permissions:\ninstagram_business_basic\ninstagram_business_manage_messages]
-        PERMS --> TESTER[Add Instagram Tester\nClient accepts invite on IG]
-        TESTER --> TOKEN[Generate Access Token\nCopy Token + Account ID]
-        TOKEN --> EXTEND[Extend token to 60 days\nSet calendar reminder]
-    end
+    DEBOUNCE[Debounce 2s\nWait for more messages] --> COMBINE[Combine into\none message]
 
-    PHASE3 --> MC
+    COMBINE --> PROFILE[Fetch IG profile\nName + bio]
+    PROFILE --> PROMPT[Build system prompt\nPersonality + offers\n+ profile context]
+    PROMPT --> CLAUDE[Send to Claude API\nWith conversation history]
+    CLAUDE --> REPLY[Parse reply\nExtract suggestions]
 
-    subgraph PHASE4["PHASE 4: ManyChat Setup"]
-        MC[Create ManyChat account\nConnect client's Instagram] --> FIELDS[Create custom fields:\nreply_1 to reply_5\nlast_intent, show_booking]
-        FIELDS --> FLOW[Build automation flow:\nTrigger → External Request\n→ Send Messages chain\n→ Booking condition]
-    end
+    REPLY --> VOICE{Send voice note?}
+    VOICE -->|Pitching offer| TTS[ElevenLabs TTS\nGenerate audio]
+    VOICE -->|Closing| TTS
+    VOICE -->|Emotional + early| TTS
+    VOICE -->|Random 40% mid-convo| TTS
+    VOICE -->|No| TEXT
 
-    PHASE4 --> CONFIG
+    TTS --> SEND_AUDIO[Send voice note\nvia Graph API]
+    SEND_AUDIO --> TEXT
 
-    subgraph PHASE5["PHASE 5: Client Config"]
-        CONFIG[Copy example.json\n→ clientname.json] --> FILL[Fill in:\nName, Brand, Personality\nVoice ID, IG Token\nOffers, Audience\nSocial Proof, Objections]
-    end
+    TEXT[Send text with\ntyping delays] --> LINK{User confirmed\nwants link?}
+    LINK -->|Yes| SEND_LINK[Send booking/checkout\nlink after delay]
+    LINK -->|No| DONE([Done])
+    SEND_LINK --> DONE
 
-    PHASE5 --> DEPLOY
-
-    subgraph PHASE6["PHASE 6: Deploy"]
-        DEPLOY{Where?}
-        DEPLOY -->|Production| RAILWAY[Railway:\nPush to GitHub\nAdd env vars\nAuto-deploy]
-        DEPLOY -->|Testing| NGROK[Ngrok:\nRun locally\nngrok http 3001]
-        RAILWAY --> WEBHOOK[Update ManyChat\nwebhook URL]
-        NGROK --> WEBHOOK
-    end
-
-    PHASE6 --> TEST
-
-    subgraph PHASE7["PHASE 7: Test"]
-        TEST[Send test messages:\nCasual, Emotional\nPrice question, Booking] --> VOICE_TEST[Verify voice notes\narrive at pitch moments]
-        VOICE_TEST --> EDGE[Test edge cases:\nEmoji, Bot question\nNot interested]
-    end
-
-    PHASE7 --> LIVE
-
-    subgraph PHASE8["PHASE 8: Go Live"]
-        LIVE[Remove test triggers\nOpen to all messages] --> MONITOR[Monitor first\n10-20 conversations]
-        MONITOR --> ADJUST[Adjust personality\noffers if needed\n/reload/clientname]
-    end
-
-    ADJUST --> DONE([✅ Client Live])
-
-    style PHASE1 fill:#e8f4f8,stroke:#2196F3
-    style PHASE2 fill:#e8f8e8,stroke:#4CAF50
-    style PHASE3 fill:#fff3e0,stroke:#FF9800
-    style PHASE4 fill:#fce4ec,stroke:#E91E63
-    style PHASE5 fill:#f3e5f5,stroke:#9C27B0
-    style PHASE6 fill:#e0f2f1,stroke:#009688
-    style PHASE7 fill:#fff8e1,stroke:#FFC107
-    style PHASE8 fill:#e8eaf6,stroke:#3F51B5
+    style SKIP fill:#ffebee,stroke:#f44336
+    style SKIP2 fill:#ffebee,stroke:#f44336
+    style SKIP3 fill:#ffebee,stroke:#f44336
+    style SKIP4 fill:#ffebee,stroke:#f44336
+    style CLAUDE fill:#e3f2fd,stroke:#2196F3
+    style TTS fill:#e8f5e9,stroke:#4CAF50
+    style SEND_AUDIO fill:#e8f5e9,stroke:#4CAF50
 ```
 
 ---
 
-## 2. How a Message Flows Through the System
+## 2. Junk Message Filter (Rate Limit Protection)
+
+```mermaid
+flowchart TD
+    MSG([Incoming DM]) --> STORY{Story reply?}
+    STORY -->|Yes| JUNK([SKIP — junk])
+
+    STORY -->|No| EMOJI{Pure emoji?\nNo actual text}
+    EMOJI -->|Yes| JUNK
+
+    EMOJI -->|No| SHORT{Under 3 chars\nand not a question?}
+    SHORT -->|Yes| JUNK
+
+    SHORT -->|No| REACTION{One-word reaction?\nlol / haha / bruh\nhey / nice / yo}
+    REACTION -->|Yes| HISTORY{Already in\na conversation?}
+    REACTION -->|No| PASS([PROCESS — potential lead])
+
+    HISTORY -->|Yes| PASS
+    HISTORY -->|No| JUNK
+
+    style JUNK fill:#ffebee,stroke:#f44336
+    style PASS fill:#e8f5e9,stroke:#4CAF50
+```
+
+---
+
+## 3. Setter Framework — Conversation Flow
 
 ```mermaid
 flowchart LR
-    USER([👩 User sends DM]) --> MC[ManyChat\nTrigger fires]
-    MC --> WEBHOOK[External Request\nPOST /webhook/clientId]
+    P1["PHASE 1\nAcknowledge\nAsk ONE question"] --> P2["PHASE 2\nDig deeper\nGet them talking\nabout their situation"]
 
-    WEBHOOK --> SERVER
+    P2 --> P3["PHASE 3\nValidate\nSeed the offer\n🎙️ VOICE"]
 
-    subgraph SERVER["AI Setter Pro Server"]
-        LOAD[Load client config] --> CAT{Categorize\nMessage}
+    P3 --> P4["PHASE 4\nClose\nConfirm timezone\nSend link\n🎙️ VOICE"]
 
-        CAT -->|Casual| CASUAL[Random casual reply\nNo AI, no voice]
-        CAT -->|Potential| AI[Send to Claude AI\nwith client's prompt]
-        CAT -->|Hot| AI
+    P2 -.->|Not qualified| EXIT["Back off\ngracefully\nPlant seed\nfor later"]
 
-        AI --> REPLY[Generate reply\nClassify intent]
+    P1 -.->|Emotional early| EARLYVOICE["🎙️ Empathy\nVoice Note"]
+    P2 -.->|Random 40%| MIDVOICE["🎙️ Random\nVoice Note"]
 
-        REPLY --> VOICECHECK{Use voice?}
-        VOICECHECK -->|Pitching offer| YES[Generate speech\nElevenLabs + ffmpeg]
-        VOICECHECK -->|Closing deal| YES
-        VOICECHECK -->|She's venting early| YES
-        VOICECHECK -->|Random mid-convo 40%| YES
-        VOICECHECK -->|No| TEXTONLY[Text only]
-
-        YES --> IGSEND[Send voice note\nInstagram Graph API]
-        IGSEND --> RETURN[Return reply_1 to reply_5\n+ intent + show_booking]
-        TEXTONLY --> RETURN
-        CASUAL --> RETURN
-    end
-
-    RETURN --> MCFLOW[ManyChat flow\nsends text messages]
-    MCFLOW --> BOOKING{Show\nbooking?}
-    BOOKING -->|Yes| LINK[Send booking\nlink/button]
-    BOOKING -->|No| END([Done])
-    LINK --> END
-
-    style SERVER fill:#f5f5f5,stroke:#333
-    style YES fill:#e8f5e9,stroke:#4CAF50
-    style IGSEND fill:#e8f5e9,stroke:#4CAF50
+    style P1 fill:#e3f2fd,stroke:#2196F3
+    style P2 fill:#fff3e0,stroke:#FF9800
+    style P3 fill:#fce4ec,stroke:#E91E63
+    style P4 fill:#e8f5e9,stroke:#4CAF50
+    style EXIT fill:#f5f5f5,stroke:#999
+    style EARLYVOICE fill:#e8f5e9,stroke:#4CAF50
+    style MIDVOICE fill:#e8f5e9,stroke:#4CAF50
 ```
 
 ---
 
-## 3. Voice Note Decision Tree
+## 4. Message Debounce (Anti-Spam)
 
 ```mermaid
 flowchart TD
-    MSG([AI generates reply]) --> P{Reply mentions\nprivate call, spots,\nor send details?}
+    M1([User sends\nmessage 1]) --> TIMER[Start 2s timer]
+    TIMER --> WAIT{Another message\nwithin 2s?}
+
+    WAIT -->|Yes| M2([Message 2 arrives]) --> COMBINE[Combine messages\nReset timer]
+    COMBINE --> WAIT
+
+    WAIT -->|No — timer expires| PROCESS[Process combined\nmessage as one\nSend one reply]
+
+    style M1 fill:#e3f2fd,stroke:#2196F3
+    style M2 fill:#e3f2fd,stroke:#2196F3
+    style PROCESS fill:#e8f5e9,stroke:#4CAF50
+```
+
+---
+
+## 5. Profile Personalization
+
+```mermaid
+flowchart TD
+    DM([DM received]) --> CHECK{Real IG user?\nNot a demo session}
+    CHECK -->|No| SKIP[Skip lookup]
+    CHECK -->|Yes| FETCH[Fetch profile\nvia Graph API]
+
+    FETCH --> CACHE{Already cached?}
+    CACHE -->|Yes| USE[Use cached data]
+    CACHE -->|No| API[GET /user_id\nname + bio]
+
+    API --> NAME{Real name?\nNot a gamertag}
+    NAME -->|Yes — Adam| USE_NAME[Use name naturally\n'yo Adam']
+    NAME -->|No — xDarkLord99| SKIP_NAME[Use 'there' instead]
+
+    API --> COUNTRY{Flag emoji or\nlocation in bio?}
+    COUNTRY -->|Yes — 🇬🇧| USE_COUNTRY[Confirm before\nsending call link\n'you're in the UK right?']
+    COUNTRY -->|No| ASK_COUNTRY[Ask where they're\nbased before call\nfor timezone]
+
+    style USE_NAME fill:#e8f5e9,stroke:#4CAF50
+    style USE_COUNTRY fill:#e8f5e9,stroke:#4CAF50
+    style ASK_COUNTRY fill:#fff3e0,stroke:#FF9800
+```
+
+---
+
+## 6. Voice Note Decision Tree
+
+```mermaid
+flowchart TD
+    MSG([AI generates reply]) --> P{Reply mentions\nprivate call / spots\nor send details?}
 
     P -->|Yes| VOICE([🎙️ Send Voice Note])
     P -->|No| B{Booking link\nbeing shown?}
 
     B -->|Yes| VOICE
-    B -->|No| V{She's venting AND\nreply is substantial AND\nmessage count ≤ 3?}
+    B -->|No| V{They're venting AND\nreply is substantial AND\nmessage count ≤ 3?}
 
     V -->|Yes| VOICE
     V -->|No| R{Message count 4-8\nAND substantial reply\nAND not sent random yet?}
@@ -153,79 +184,77 @@ flowchart TD
 
 ---
 
-## 4. Conversation Phases
-
-```mermaid
-flowchart LR
-    P1["PHASE 1\nAcknowledge +\nFirst Question\n(msg 1-2)"] --> P2["PHASE 2\nDig Deeper\nAsk follow-ups\n(msg 3-5)"]
-
-    P2 --> P3["PHASE 3\nValidate +\nSeed the Offer\n(msg 5-7)\n🎙️ VOICE"]
-
-    P3 --> P4["PHASE 4\nClose\nSend booking link\n(msg 7-10)\n🎙️ VOICE"]
-
-    P1 -.->|She vents early| EARLYVOICE["🎙️ Empathy\nVoice Note"]
-    P2 -.->|Random 40%| MIDVOICE["🎙️ Random\nVoice Note"]
-
-    style P1 fill:#e3f2fd,stroke:#2196F3
-    style P2 fill:#fff3e0,stroke:#FF9800
-    style P3 fill:#fce4ec,stroke:#E91E63
-    style P4 fill:#e8f5e9,stroke:#4CAF50
-    style EARLYVOICE fill:#e8f5e9,stroke:#4CAF50
-    style MIDVOICE fill:#e8f5e9,stroke:#4CAF50
-```
-
----
-
-## 5. Tech Stack Overview
+## 7. Tech Stack
 
 ```mermaid
 flowchart TB
-    subgraph CLIENT["Per Client"]
+    subgraph CLIENT["Per Client Config"]
         IG([Instagram DM])
-        MANYCHAT[ManyChat\nAutomation + Text]
         IGTOKEN[Instagram\nAccess Token]
         VOICEID[ElevenLabs\nCloned Voice]
-        CONFIGFILE[clients/name.json\nOffers, Personality\nAudience, Objections]
+        CONFIGFILE[clients/name.json\nOffers / Personality\nAudience / Objections]
     end
 
-    subgraph SHARED["Shared Infrastructure"]
-        SERVER[AI Setter Pro\nNode.js + Express]
+    subgraph SERVER["AI Setter Pro — Node.js + Express"]
+        JUNKFILTER[Junk Filter]
+        DEBOUNCE[Message Debounce]
+        PROFILELOOKUP[Profile Lookup\n+ Cache]
+        PROMPTBUILDER[Dynamic Prompt\nBuilder]
+        CONVERSATION[Conversation\nHistory Manager]
+    end
+
+    subgraph APIS["External APIs"]
         CLAUDE[Claude API\nSonnet]
-        ELEVEN[ElevenLabs API\nTTS]
-        FFMPEG[ffmpeg\nMP3 → MP4]
+        ELEVEN[ElevenLabs\nTTS API]
         METAGRAPH[Instagram\nGraph API]
     end
 
-    subgraph MONITORING["Monitoring"]
-        LOGS[BetterStack\nLogs + Alerts]
-        AIRTABLE[Airtable\nKPI Dashboard]
-    end
-
-    IG --> MANYCHAT
-    MANYCHAT --> SERVER
-    SERVER --> CLAUDE
-    SERVER --> ELEVEN
-    ELEVEN --> FFMPEG
-    FFMPEG --> METAGRAPH
+    IG --> METAGRAPH
+    METAGRAPH -->|Webhook| JUNKFILTER
+    JUNKFILTER --> DEBOUNCE
+    DEBOUNCE --> PROFILELOOKUP
+    PROFILELOOKUP --> PROMPTBUILDER
+    PROMPTBUILDER --> CLAUDE
+    CLAUDE --> CONVERSATION
+    CONVERSATION --> ELEVEN
+    CONVERSATION --> METAGRAPH
     METAGRAPH --> IG
-    MANYCHAT --> IG
-    SERVER --> LOGS
-    SERVER --> AIRTABLE
 
-    CONFIGFILE --> SERVER
+    CONFIGFILE --> PROMPTBUILDER
     IGTOKEN --> METAGRAPH
     VOICEID --> ELEVEN
 
     style CLIENT fill:#e8f4f8,stroke:#2196F3
-    style SHARED fill:#f5f5f5,stroke:#333
-    style MONITORING fill:#fff8e1,stroke:#FFC107
+    style SERVER fill:#f5f5f5,stroke:#333
+    style APIS fill:#fff8e1,stroke:#FFC107
+```
+
+---
+
+## 8. Demo App Flow
+
+```mermaid
+flowchart TD
+    VISITOR([Visitor opens demo]) --> SELECT[Select niche\n+ selling vehicle]
+    SELECT --> TYPE[Type message\nor pick suggestion]
+    TYPE --> API[POST /demo/demo\nwith niche + vehicle]
+
+    API --> OVERRIDE[Apply niche config\nAudience / offers\nQualification / objections]
+    OVERRIDE --> VEHICLE[Apply vehicle\ninstructions\nAnti-VSL / Pilot / etc]
+    VEHICLE --> CLAUDE[Claude generates\nresponse]
+    CLAUDE --> PARSE[Parse reply\n+ suggestions]
+    PARSE --> DISPLAY[Display in\niPhone mockup]
+    DISPLAY --> TYPE
+
+    style SELECT fill:#e3f2fd,stroke:#2196F3
+    style CLAUDE fill:#fff3e0,stroke:#FF9800
+    style DISPLAY fill:#e8f5e9,stroke:#4CAF50
 ```
 
 ---
 
 ## How to View These Diagrams
 
-1. **Mermaid Live Editor** (easiest): Go to https://mermaid.live — paste any code block above
-2. **GitHub**: These render automatically in GitHub markdown
+1. **GitHub**: These render automatically in GitHub markdown
+2. **Mermaid Live Editor**: Go to https://mermaid.live and paste any code block
 3. **VS Code**: Install "Mermaid Preview" extension
-4. **Export as image**: Use mermaid.live → click "Download PNG/SVG"
