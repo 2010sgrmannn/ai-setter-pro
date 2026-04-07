@@ -16,12 +16,14 @@ export function detectPhase(
   const closingSignals = /\b(yes|yeah|send it|i'?m in|book|sign me up|let'?s do it|go ahead|ready)\b/i;
   const pricingSignals = /\b(how much|price|cost|expensive|afford|investment|money|pay)\b/i;
   const offerSignals = /\b(program|offer|coaching|course|help me|work with you|what do you do|services)\b/i;
+  const buyingSignals = /\b(1.on.1|one.on.one|private|personal|custom|tailored|specific|instead of|rather than|what.s included|what do I get|sign up|join|enroll|start|worth it)\b/i;
 
   // If they're saying "send it" or "I'm in" — they're closing
   if (closingSignals.test(m) && msgCount >= 4) return "closing";
 
-  // If they ask about price early — jump to pitching
+  // If they ask about price or show buying intent — jump to pitching
   if (pricingSignals.test(m) && msgCount >= 2) return "pitching";
+  if (buyingSignals.test(m) && msgCount >= 4) return "pitching";
 
   // If they ask about the offer in msg 1-2 — jump to qualifying
   if (offerSignals.test(m) && msgCount <= 4) return "qualifying";
