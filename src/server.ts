@@ -3,10 +3,16 @@ import path from "path";
 import { config } from "./config";
 import { logger } from "./logger";
 import { loadClient, reloadClient, listClients, findClientByIgAccount, loadAllClients } from "./clients";
-import { handleMessage, clearHistory, conversationHasHistory } from "./conversation";
+import { handleMessage, clearHistory, conversationHasHistory, generateHaikuAck } from "./conversation";
 import { generateSpeech, cleanupAudio } from "./elevenlabs";
 import { sendInstagramText, sendInstagramAudio, sendTypingOn, sleep } from "./instagram";
+import { instantFilter, classifyWithHaiku } from "./filter";
+import { routeLead } from "./scoring";
+import { RateLimiter } from "./rate-limiter";
+import { detectPhase, calculateDelay, shouldUseVoiceForPhase } from "./phase";
 import { WebhookPayload } from "./types";
+
+const rateLimiter = new RateLimiter();
 
 const app = express();
 app.use(express.json());
@@ -36,22 +42,26 @@ app.get("/webhook", (req, res) => {
 });
 
 // ── Message debounce — combine rapid-fire messages into one ──
-const pendingMessages = new Map<string, { client: ReturnType<typeof loadClient> & {}; texts: string[]; timer: ReturnType<typeof setTimeout> }>();
-const DEBOUNCE_MS = 2000; // wait 2s for more messages before processing
 
-function queueMessage(client: ReturnType<typeof loadClient> & {}, senderId: string, text: string): void {
+interface MessageContext {
+  phaseOverride?: import("./phase").ConversationPhase;
+  leadScore?: number;
+}
+
+const pendingMessages = new Map<string, { client: ReturnType<typeof loadClient> & {}; texts: string[]; context: MessageContext; timer: ReturnType<typeof setTimeout> }>();
+const DEBOUNCE_MS = 2000;
+
+function queueMessage(client: ReturnType<typeof loadClient> & {}, senderId: string, text: string, context: MessageContext = {}): void {
   const key = `${client.id}:${senderId}`;
   const existing = pendingMessages.get(key);
 
   if (existing) {
-    // Another message came in — add it and reset the timer
     existing.texts.push(text);
     clearTimeout(existing.timer);
     existing.timer = setTimeout(() => flushMessages(key), DEBOUNCE_MS);
   } else {
-    // First message — start the debounce window
     const timer = setTimeout(() => flushMessages(key), DEBOUNCE_MS);
-    pendingMessages.set(key, { client, texts: [text], timer });
+    pendingMessages.set(key, { client, texts: [text], context, timer });
   }
 }
 
@@ -63,38 +73,13 @@ function flushMessages(key: string): void {
   const senderId = key.split(":").slice(1).join(":");
   const combinedText = pending.texts.join(" ");
 
-  processMessage(pending.client, senderId, combinedText).catch((err) => {
+  processMessage(pending.client, senderId, combinedText, pending.context).catch((err) => {
     logger.error("Message processing failed", {
       clientId: pending.client.id,
       senderId,
       error: err.message,
     });
   });
-}
-
-// ── Message filter — skip junk that wastes the 200 msg/hr IG limit ──
-
-function isJunkMessage(text: string, event: any): boolean {
-  const t = text.trim();
-
-  // Story replies — IG sends these with a reply_to.story field
-  if (event.message?.reply_to?.story) return true;
-
-  // Empty or too short to be meaningful
-  if (t.length < 2) return true;
-
-  // Pure emoji messages (no actual text)
-  const withoutEmoji = t.replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}\u200d\uFE0F]/gu, "").trim();
-  if (withoutEmoji.length === 0) return true;
-
-  // Low-value one-word reactions
-  const junkPatterns = /^(lol|lmao|haha|hahaha|ha|😂|🤣|💀|😭|ok|k|ye|yea|yh|bet|fr|nah|damn|bruh|bro|yo|sup|hey|hi|hello|facts|cap|w|l|real|true|nice|cool|wow|fire|lit|vibes|mood|same|ikr|omg|no way|sheesh|ayo|word|aight)$/i;
-  if (junkPatterns.test(t)) return true;
-
-  // Very short messages that are just reactions (under 4 chars)
-  if (t.length <= 3 && !(/\?/.test(t))) return true;
-
-  return false;
 }
 
 // ── Meta Webhook — Receives all incoming Instagram DMs ──
@@ -112,11 +97,11 @@ app.post("/webhook", async (req, res) => {
         // Skip non-message events (reads, deliveries, echoes)
         if (!event.message || event.message.is_echo) continue;
 
-        const igAccountId = entry.id; // The Instagram account that received the DM
-        const senderId = event.sender.id; // The person who sent the DM (IGSID)
+        const igAccountId = entry.id;
+        const senderId = event.sender.id;
         const messageText = event.message.text || "";
 
-        if (!messageText.trim()) continue; // Skip non-text messages (stickers, reactions, etc.)
+        if (!messageText.trim()) continue;
 
         logger.info("DM received", { igAccountId, senderId, text: messageText });
 
@@ -127,27 +112,59 @@ app.post("/webhook", async (req, res) => {
           continue;
         }
 
-        // Check trigger keywords — if configured, only respond to matching DMs
-        // Once a conversation exists (user already triggered once), always respond
+        // Check trigger keywords
         if (client.triggerKeywords?.length) {
           const msgLower = messageText.toLowerCase();
           const hasKeyword = client.triggerKeywords.some((kw) => msgLower.includes(kw.toLowerCase()));
           const hasHistory = conversationHasHistory(client.id, senderId);
           if (!hasKeyword && !hasHistory) {
-            logger.info("Skipping DM — no trigger keyword and no existing conversation", { clientId: client.id, senderId, text: messageText });
+            logger.info("Skipping DM — no trigger keyword", { clientId: client.id, senderId });
             continue;
           }
         }
 
-        // Skip junk messages (story replies, emoji reactions, "lol", etc.)
-        // But always respond if we're already in a conversation with them
-        if (isJunkMessage(messageText, event) && !conversationHasHistory(client.id, senderId)) {
-          logger.info("Skipping junk DM — no lead potential", { clientId: client.id, senderId, text: messageText });
+        const hasHistory = conversationHasHistory(client.id, senderId);
+
+        // ── TIER 1: Instant filter (zero cost) ──
+        const filterResult = instantFilter(messageText, event, hasHistory);
+        if (filterResult.action === "skip") {
+          logger.info("Tier 1 skip", { clientId: client.id, senderId, reason: filterResult.reason });
           continue;
         }
 
-        // Queue the message — if they send multiple fast, we combine and reply once
-        queueMessage(client, senderId, messageText);
+        // ── TIER 2: Haiku classification for ambiguous messages ──
+        let leadScore = { score: 5, intent: "warm_lead", reason: "passed_filter" };
+        if (filterResult.action === "classify") {
+          leadScore = await classifyWithHaiku(messageText, client.audience || "people looking for help");
+          logger.info("Tier 2 classified", { clientId: client.id, senderId, score: leadScore.score, intent: leadScore.intent });
+        }
+
+        // ── TIER 3: Smart routing ──
+        const rateStatus = rateLimiter.getStatus(client.id);
+        const routing = routeLead(leadScore, hasHistory, rateStatus);
+
+        if (routing.action === "ignore") {
+          logger.info("Tier 3 ignore", { clientId: client.id, senderId, reason: routing.reason });
+          continue;
+        }
+
+        // Haiku ack — cheap 2-word reply for low-score returning users
+        if (routing.action === "haiku_ack" && client.instagram?.accessToken) {
+          const ack = await generateHaikuAck(client, messageText);
+          const ig = client.instagram;
+          await sendTypingOn(ig.accountId, ig.accessToken, senderId);
+          await sleep(3000 + Math.random() * 5000);
+          await sendInstagramText(ig.accountId, ig.accessToken, senderId, ack);
+          rateLimiter.recordSent(client.id);
+          logger.info("Haiku ack sent", { clientId: client.id, senderId, ack });
+          continue;
+        }
+
+        // Queue for full Sonnet processing (with phase/score context)
+        queueMessage(client, senderId, messageText, {
+          phaseOverride: routing.startPhase,
+          leadScore: leadScore.score,
+        });
       }
     }
   } catch (error: any) {
@@ -159,19 +176,22 @@ app.post("/webhook", async (req, res) => {
 async function processMessage(
   client: ReturnType<typeof loadClient> & {},
   senderId: string,
-  messageText: string
+  messageText: string,
+  context: MessageContext = {}
 ): Promise<void> {
   const startTime = Date.now();
 
-  // Build payload (same format the conversation engine expects)
   const payload: WebhookPayload = {
     subscriber_id: senderId,
-    ig_scoped_id: senderId, // On Graph API, sender ID IS the IGSID
+    ig_scoped_id: senderId,
     last_input_text: messageText,
   };
 
-  // Get AI response
-  const { reply, intent, shouldShowBookingLink, useVoice } = await handleMessage(client, payload);
+  // Get AI response (with phase/score context from routing)
+  const { reply, intent, shouldShowBookingLink, useVoice } = await handleMessage(client, payload, {
+    phaseOverride: context.phaseOverride,
+    leadScore: context.leadScore,
+  });
 
   // Split reply into parts
   const parts = reply
@@ -180,9 +200,23 @@ async function processMessage(
     .filter(Boolean);
 
   const ig = client.instagram;
+  if (!ig?.accessToken) return;
 
-  // Send voice note first if needed
-  if (useVoice && ig?.accessToken && client.voice) {
+  // Detect phase for delay + voice strategy
+  const phase = context.phaseOverride || detectPhase([], messageText);
+  const delayMultiplier = rateLimiter.getDelayMultiplier(client.id);
+
+  // ── Strategic delay — feel human, protect rate limit ──
+  const replyDelay = calculateDelay(phase, delayMultiplier);
+  logger.info("Strategic delay", { clientId: client.id, senderId, phase, delay: Math.round(replyDelay / 1000) + "s" });
+  await sendTypingOn(ig.accountId, ig.accessToken, senderId);
+  await sleep(replyDelay);
+
+  // ── Voice-first strategy — voice REPLACES text when phase warrants it ──
+  const useVoiceForPhase = shouldUseVoiceForPhase(phase, parts.length, !!client.voice);
+
+  if ((useVoice || useVoiceForPhase) && client.voice) {
+    // Send voice note INSTEAD of text (saves rate limit — 1 msg vs 2-3)
     try {
       const ttsText = reply.replace(/\|\|\|/g, ". ").replace(/\s+/g, " ").trim();
       const audioPath = await generateSpeech(ttsText, client.voice.elevenLabsVoiceId, {
@@ -193,38 +227,38 @@ async function processMessage(
       const filename = path.basename(audioPath);
       const audioUrl = `${config.baseUrl}/audio/${filename}`;
       await sendInstagramAudio(ig.accountId, ig.accessToken, senderId, audioUrl);
-      logger.info("Voice note sent", { clientId: client.id, senderId });
+      rateLimiter.recordSent(client.id);
+      logger.info("Voice note sent (replaces text)", { clientId: client.id, senderId, phase });
     } catch (err) {
-      logger.error("Voice note failed", { clientId: client.id, error: (err as Error).message });
+      // Voice failed — fall back to text
+      logger.error("Voice note failed, falling back to text", { clientId: client.id, error: (err as Error).message });
+      for (const part of parts) {
+        await sendInstagramText(ig.accountId, ig.accessToken, senderId, part);
+        rateLimiter.recordSent(client.id);
+      }
     }
-  }
-
-  // Send text messages with natural delays based on message length
-  if (ig?.accessToken) {
-    // Initial "reading" delay based on how long the user's message was
-    const readDelay = Math.min(messageText.length * 50, 4000) + 1000;
-    await sendTypingOn(ig.accountId, ig.accessToken, senderId);
-    await sleep(readDelay);
-
+  } else {
+    // ── Text-only path ──
     for (let i = 0; i < parts.length; i++) {
       if (i > 0) {
-        // "Typing" delay based on how long this reply part is
         const typeDelay = Math.min(parts[i].length * 40, 5000) + 1500;
         await sendTypingOn(ig.accountId, ig.accessToken, senderId);
         await sleep(typeDelay);
       }
       await sendInstagramText(ig.accountId, ig.accessToken, senderId, parts[i]);
+      rateLimiter.recordSent(client.id);
     }
+  }
 
-    // Only send booking link when user explicitly confirmed they want it
-    const userConfirmed = /\b(yes|yeah|yep|sure|ok|send it|drop it|i'm in|let's go|go ahead|send me|drop me|i want)\b/i.test(messageText);
-    if (shouldShowBookingLink && userConfirmed) {
-      const link = client.links?.booking?.url || client.links?.vsl?.url || client.links?.payment?.url;
-      if (link) {
-        await sendTypingOn(ig.accountId, ig.accessToken, senderId);
-        await sleep(2000 + Math.random() * 2000);
-        await sendInstagramText(ig.accountId, ig.accessToken, senderId, link);
-      }
+  // Only send booking link when user explicitly confirmed
+  const userConfirmed = /\b(yes|yeah|yep|sure|ok|send it|drop it|i'm in|let's go|go ahead|send me|drop me|i want)\b/i.test(messageText);
+  if (shouldShowBookingLink && userConfirmed) {
+    const link = client.links?.booking?.url || client.links?.vsl?.url || client.links?.payment?.url;
+    if (link) {
+      await sendTypingOn(ig.accountId, ig.accessToken, senderId);
+      await sleep(2000 + Math.random() * 2000);
+      await sendInstagramText(ig.accountId, ig.accessToken, senderId, link);
+      rateLimiter.recordSent(client.id);
     }
   }
 

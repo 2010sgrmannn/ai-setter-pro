@@ -5,7 +5,8 @@ import { config } from "./config";
 import { logger } from "./logger";
 import { buildSystemPrompt } from "./prompt";
 import { fetchIgProfile, IgProfile, extractRealName, detectCountry } from "./instagram";
-import { upsertConversation, logEvent, markOutcome } from "./supabase";
+import { upsertConversation, logEvent } from "./supabase";
+import { detectPhase, ConversationPhase } from "./phase";
 import { ClientConfig, WebhookPayload, MessageHistory, ConversationResult } from "./types";
 
 const anthropic = new Anthropic({ apiKey: config.anthropic.apiKey });
@@ -71,7 +72,8 @@ function shouldUseVoice(
 
 export async function handleMessage(
   client: ClientConfig,
-  payload: WebhookPayload
+  payload: WebhookPayload,
+  options?: { phaseOverride?: ConversationPhase; leadScore?: number }
 ): Promise<ConversationResult> {
   const subscriberId = payload.subscriber_id;
   const firstName = payload.first_name || "there";
@@ -90,7 +92,10 @@ export async function handleMessage(
       profile = await fetchIgProfile(subscriberId, client.instagram.accessToken);
     }
 
-    const systemPrompt = buildSystemPrompt(client, firstName, profile);
+    // Detect conversation phase (or use override from scoring)
+    const phase = options?.phaseOverride || detectPhase(history, userMessage);
+
+    const systemPrompt = buildSystemPrompt(client, firstName, phase, profile);
 
     const response = await anthropic.messages.create({
       model: config.anthropic.model,
@@ -129,7 +134,6 @@ export async function handleMessage(
     logger.info("Reply generated", { clientId: client.id, subscriberId, intent, useVoice, shouldShowBookingLink });
 
     // ── Log to Supabase (non-blocking) ──
-    const phase = history.length <= 3 ? "opening" : history.length <= 7 ? "qualifying" : history.length <= 11 ? "pitching" : "closing";
     const outcome = shouldShowBookingLink ? "booked" : intent === "not_interested" ? "not_interested" : "active";
 
     upsertConversation({
@@ -142,7 +146,7 @@ export async function handleMessage(
       messageCount: history.length,
       outcome,
       phase,
-      leadScore: intent === "ready" ? 10 : intent === "inquiry" ? 7 : intent === "price" ? 8 : intent === "emotional" ? 5 : 3,
+      leadScore: options?.leadScore ?? (intent === "ready" ? 10 : intent === "inquiry" ? 7 : intent === "price" ? 8 : intent === "emotional" ? 5 : 3),
     }).then((convId) => {
       if (convId) {
         logEvent(convId, "message_processed", phase, history.length, { intent, useVoice, shouldShowBookingLink });
@@ -178,4 +182,26 @@ export function conversationHasHistory(clientId: string, subscriberId: string): 
 export function clearHistory(clientId: string, subscriberId: string): void {
   const file = historyPath(clientId, subscriberId);
   if (fs.existsSync(file)) fs.unlinkSync(file);
+}
+
+// ── Cheap Haiku acknowledgment for low-score returning users ──
+
+export async function generateHaikuAck(
+  client: ClientConfig,
+  userMessage: string
+): Promise<string> {
+  try {
+    const response = await anthropic.messages.create({
+      model: config.anthropic.classifierModel,
+      max_tokens: 30,
+      system: `You are ${client.name}. Reply to this casual message with 2-5 words. Keep it natural like texting a friend. Lowercase, no emoji, no commas.`,
+      messages: [{ role: "user", content: userMessage }],
+    });
+
+    return response.content[0].type === "text"
+      ? response.content[0].text
+      : "haha for sure";
+  } catch {
+    return "haha for sure";
+  }
 }

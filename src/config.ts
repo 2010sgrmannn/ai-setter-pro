@@ -9,6 +9,7 @@ export const config = {
   anthropic: {
     apiKey: process.env.ANTHROPIC_API_KEY || "",
     model: "claude-sonnet-4-20250514",
+    classifierModel: "claude-haiku-4-20250414",
   },
 
   elevenLabs: {
