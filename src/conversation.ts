@@ -4,7 +4,8 @@ import path from "path";
 import { config } from "./config";
 import { logger } from "./logger";
 import { buildSystemPrompt } from "./prompt";
-import { fetchIgProfile, IgProfile } from "./instagram";
+import { fetchIgProfile, IgProfile, extractRealName, detectCountry } from "./instagram";
+import { upsertConversation, logEvent, markOutcome } from "./supabase";
 import { ClientConfig, WebhookPayload, MessageHistory, ConversationResult } from "./types";
 
 const anthropic = new Anthropic({ apiKey: config.anthropic.apiKey });
@@ -126,6 +127,29 @@ export async function handleMessage(
     const intent = classifyIntent(userMessage);
 
     logger.info("Reply generated", { clientId: client.id, subscriberId, intent, useVoice, shouldShowBookingLink });
+
+    // ── Log to Supabase (non-blocking) ──
+    const phase = history.length <= 3 ? "opening" : history.length <= 7 ? "qualifying" : history.length <= 11 ? "pitching" : "closing";
+    const outcome = shouldShowBookingLink ? "booked" : intent === "not_interested" ? "not_interested" : "active";
+
+    upsertConversation({
+      clientId: client.id,
+      subscriberId,
+      igUsername: profile?.username,
+      igName: profile?.name ? extractRealName(profile.name) : undefined,
+      country: profile?.biography ? detectCountry(profile.biography) : undefined,
+      messages: history,
+      messageCount: history.length,
+      outcome,
+      phase,
+      leadScore: intent === "ready" ? 10 : intent === "inquiry" ? 7 : intent === "price" ? 8 : intent === "emotional" ? 5 : 3,
+    }).then((convId) => {
+      if (convId) {
+        logEvent(convId, "message_processed", phase, history.length, { intent, useVoice, shouldShowBookingLink });
+        if (shouldShowBookingLink) logEvent(convId, "booking_link_shown", phase, history.length);
+        if (useVoice) logEvent(convId, "voice_note_sent", phase, history.length);
+      }
+    }).catch(() => {}); // never block on analytics
 
     return { reply, intent, shouldShowBookingLink, useVoice, suggestions };
   } catch (error: any) {
