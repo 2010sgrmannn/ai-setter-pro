@@ -51,7 +51,7 @@ interface MessageContext {
 }
 
 const pendingMessages = new Map<string, { client: ReturnType<typeof loadClient> & {}; texts: string[]; context: MessageContext; timer: ReturnType<typeof setTimeout> }>();
-const DEBOUNCE_MS = 2000;
+const DEBOUNCE_MS = 20_000; // 20s — wait for slow typers to finish before responding
 
 function queueMessage(client: ReturnType<typeof loadClient> & {}, senderId: string, text: string, context: MessageContext = {}): void {
   const key = `${client.id}:${senderId}`;
