@@ -125,7 +125,7 @@ flowchart TD
 
     DETECT --> SIGNALS{Intent\nsignals?}
 
-    SIGNALS -->|"send it" / "I'm in"| CLOSING
+    SIGNALS -->|send it or im in| CLOSING
     SIGNALS -->|Price question\nor buying signal| PITCHING
     SIGNALS -->|Offer question\nearly| QUALIFYING
     SIGNALS -->|None| COUNT{Message\ncount}
