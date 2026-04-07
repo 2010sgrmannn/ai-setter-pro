@@ -489,7 +489,7 @@ const NICHE_CONFIGS: Record<string, { audience: string; offers: any[]; qualifica
 
 const VEHICLE_CONFIGS: Record<string, { instruction: string; linkLabel: string }> = {
   "anti-vsl": {
-    instruction: "The selling vehicle is an Anti-VSL — a short, raw, no-hype video that explains the offer honestly. When they're qualified and interested, tell them you have a short video that breaks everything down, no fluff. Ask if you should send it. The system will send the link when they confirm.",
+    instruction: "The selling vehicle is an Anti-VSL — a short raw video that explains the offer honestly. When they're qualified and interested tell them you recorded a quick video that breaks down exactly how it works. Ask if you should send it. The system will send the link when they confirm. NEVER say 'no fluff' or 'no hype' or any cliche marketing phrases.",
     linkLabel: "Watch the video",
   },
   "pilot-program": {
