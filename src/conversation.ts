@@ -121,9 +121,12 @@ export async function handleMessage(
     saveHistory(client.id, subscriberId, history);
 
     // Detect if AI is directing them to a link
-    const linkSignals = /\b(send you the (link|details|video)|drop you the link|here'?s the link|grab.*(spot|slot)|book.*(in|call|that)|cool if i (send|drop)|want me to send)\b/i;
-    const theyConfirmed = /\b(yes|yeah|yep|sure|okay|ok|definitely|absolutely|please|i'?d love|i want|let'?s|send it|i'?m in|drop it|go ahead)\b/i;
-    const shouldShowBookingLink = linkSignals.test(reply) || (theyConfirmed.test(userMessage) && history.length >= 6);
+    // Only triggers when the AI explicitly offers to send something
+    const linkSignals = /\b(send you the (link|details|video)|drop you the link|here'?s the link|want me to send|want me to drop|i'?ll send (it|the link|that) over)\b/i;
+    // User must explicitly ask for the link or confirm they want it
+    const theyConfirmed = /\b(send it|send me|drop it|drop me|i'?m in|sign me up|let'?s do it|let'?s go|book me|send the link|send that over|yeah send)\b/i;
+    // Both conditions: AI offered the link AND user confirmed, AND we're deep enough in convo
+    const shouldShowBookingLink = (linkSignals.test(reply) && history.length >= 8) || (theyConfirmed.test(userMessage) && history.length >= 8);
 
     const useVoice = client.voice
       ? shouldUseVoice(subscriberId, reply, userMessage, history, shouldShowBookingLink)
