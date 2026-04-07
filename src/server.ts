@@ -11,6 +11,8 @@ import { routeLead } from "./scoring";
 import { RateLimiter } from "./rate-limiter";
 import { detectPhase, calculateDelay, shouldUseVoiceForPhase } from "./phase";
 import { WebhookPayload } from "./types";
+import { detectAndScheduleFollowUps, processDueFollowUps } from "./follow-up";
+import { analyzeConversations, getResearchReport, loadLearnings } from "./researcher";
 
 const rateLimiter = new RateLimiter();
 
@@ -616,6 +618,26 @@ app.post("/reset/:clientId/:subscriberId", (req, res) => {
   res.json({ status: "cleared" });
 });
 
+// ── Research endpoints ──
+
+app.post("/research/run", async (_req, res) => {
+  try {
+    const learnings = await analyzeConversations();
+    res.json({ status: "complete", learnings });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get("/research/report", (_req, res) => {
+  res.type("text/plain").send(getResearchReport());
+});
+
+app.get("/research/learnings", (_req, res) => {
+  const learnings = loadLearnings();
+  res.json(learnings || { status: "no_data" });
+});
+
 // Cleanup old audio every 30 min
 setInterval(cleanupAudio, 30 * 60 * 1000);
 
@@ -626,6 +648,15 @@ app.listen(config.port, () => {
   logger.info(`AI Setter Pro running on port ${config.port}`);
   logger.info(`Clients: ${listClients().join(", ") || "none"}`);
   logger.info(`Webhook: ${config.baseUrl}/webhook`);
+
+  // ── Follow-up intervals ──
+  setInterval(() => {
+    detectAndScheduleFollowUps().catch((err) => logger.error("Follow-up detection interval error", { error: err.message }));
+  }, 30 * 60 * 1000); // every 30 min
+
+  setInterval(() => {
+    processDueFollowUps().catch((err) => logger.error("Follow-up processing interval error", { error: err.message }));
+  }, 5 * 60 * 1000); // every 5 min
 });
 
 export default app;

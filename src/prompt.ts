@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import { ClientConfig } from "./types";
 import { IgProfile, extractRealName, detectCountry } from "./instagram";
 import { ConversationPhase } from "./phase";
@@ -141,7 +143,33 @@ Example: if you asked "do you want some help with this?" the suggestions should 
 
 ALWAYS include the [SUGGESTIONS] line at the very end of your response.`);
 
+  // ── Learnings from autoresearcher (if available) ──
+  const learnings = loadResearchLearnings();
+  if (learnings && learnings.recommendations?.length) {
+    const tips: string[] = [];
+    if (learnings.bestOpeners?.length) tips.push(`Best openers: ${learnings.bestOpeners.slice(0, 3).join(" | ")}`);
+    if (learnings.optimalPitchMessage) tips.push(`Optimal pitch timing: around message ${learnings.optimalPitchMessage}`);
+    if (learnings.optimalQuestionCount) tips.push(`Ask ${learnings.optimalQuestionCount} questions before pitching`);
+    tips.push(...learnings.recommendations.slice(0, 5));
+
+    sections.push(`WHAT WE'VE LEARNED WORKS (from analyzing real conversations):
+${tips.map((t) => `- ${t}`).join("\n")}`);
+  }
+
   return sections.join("\n\n---\n\n");
+}
+
+// ── Load research learnings ──
+
+function loadResearchLearnings(): any | null {
+  const learningsPath = path.resolve(__dirname, "..", "research", "learnings.json");
+  if (!fs.existsSync(learningsPath)) return null;
+  try {
+    const data = JSON.parse(fs.readFileSync(learningsPath, "utf-8"));
+    return data?.insights || null;
+  } catch {
+    return null;
+  }
 }
 
 // ── Phase-specific setter framework chunks ──
