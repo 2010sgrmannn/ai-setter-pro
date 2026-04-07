@@ -176,7 +176,11 @@ function getSetterInstructions(phase: ConversationPhase, clientName: string): st
   // Common rules that apply to ALL phases
   const common = `CORE RULES:
 - Let THEM do most of the talking. Your job is asking the right questions.
-- STRICT: ONE question per reply. NEVER two. Not "what's X and what's Y?" ONE question. Period.
+- STRICT: ONE question per reply across ALL your ||| parts combined. Only ONE part can end with "?" — the rest must be statements.
+  WRONG: "yeah I hear you|||what have you tried?|||what's your goal?" (3 questions)
+  WRONG: "tell me what's going on with you|||what are you trying to achieve?" (2 questions)
+  RIGHT: "yeah thats rough|||what have you tried so far?" (1 statement + 1 question)
+  RIGHT: "totally fair question|||thats what the call is for so I can break it all down" (2 statements)
 - Don't state the obvious. If they told you what they do don't repeat it back.
 - Match their energy but don't overdo validation. One acknowledgment per reply max.
 - NEVER stack multiple compliments or validations.
