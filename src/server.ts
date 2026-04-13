@@ -5,7 +5,7 @@ import { logger } from "./logger";
 import { loadClient, reloadClient, listClients, findClientByIgAccount, loadAllClients } from "./clients";
 import { handleMessage, clearHistory, conversationHasHistory, generateHaikuAck } from "./conversation";
 import { generateSpeech, cleanupAudio } from "./elevenlabs";
-import { sendInstagramText, sendInstagramAudio, sendTypingOn, sleep } from "./instagram";
+import { sendInstagramText, sendInstagramAudio, sendTypingOn, sleep, fetchIgProfile } from "./instagram";
 import { instantFilter, classifyWithHaiku } from "./filter";
 import { routeLead } from "./scoring";
 import { RateLimiter } from "./rate-limiter";
@@ -156,8 +156,11 @@ app.post("/webhook", async (req, res) => {
           continue; // Don't process with AI
         }
 
+        // Fetch IG profile for username/name
+        const profile = await fetchIgProfile(senderId, client.instagram?.accessToken || "");
+
         // Log the lead's message before any filtering
-        await logMessageToSupabase(client.id, senderId, messageText, "user");
+        await logMessageToSupabase(client.id, senderId, messageText, "user", profile?.username, profile?.name);
 
         // ── Check if AI is active for this conversation ──
         if (client.triggerKeywords?.length) {
