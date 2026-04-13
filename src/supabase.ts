@@ -45,12 +45,22 @@ export async function upsertConversation(data: {
       .single();
 
     if (existing) {
-      // Update existing
+      // Merge messages: fetch existing, append only new ones
+      const { data: current } = await supabase
+        .from("conversations")
+        .select("messages")
+        .eq("id", existing.id)
+        .single();
+      const existingMsgs: any[] = current?.messages || [];
+      const existingContents = new Set(existingMsgs.map((m: any) => `${m.role}:${m.content}`));
+      const newMsgs = data.messages.filter((m: any) => !existingContents.has(`${m.role}:${m.content}`));
+      const mergedMessages = [...existingMsgs, ...newMsgs];
+
       await supabase
         .from("conversations")
         .update({
-          messages: data.messages,
-          message_count: data.messageCount,
+          messages: mergedMessages,
+          message_count: mergedMessages.length,
           outcome: data.outcome || "active",
           phase: data.phase || "opening",
           lead_score: data.leadScore || 0,
