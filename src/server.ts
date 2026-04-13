@@ -156,8 +156,11 @@ app.post("/webhook", async (req, res) => {
           continue; // Don't process with AI
         }
 
+        // Fetch display name from IG
+        const profile = await fetchIgProfile(senderId, client.instagram?.accessToken || "");
+
         // Log the lead's message before any filtering
-        await logMessageToSupabase(client.id, senderId, messageText, "user");
+        await logMessageToSupabase(client.id, senderId, messageText, "user", undefined, profile?.name);
 
         // ── Check if AI is active for this conversation ──
         if (client.triggerKeywords?.length) {

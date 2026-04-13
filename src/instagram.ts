@@ -59,7 +59,7 @@ export async function fetchIgProfile(
   try {
     const { data } = await axios.get(`${GRAPH_API}/${userId}`, {
       params: {
-        fields: "name,username,biography",
+        fields: "name,profile_pic",
         access_token: accessToken,
       },
       timeout: 8000,
