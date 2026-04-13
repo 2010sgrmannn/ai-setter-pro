@@ -318,4 +318,69 @@ export async function getClientStats(clientId: string): Promise<{
   }
 }
 
+// ── Log a single message to Supabase (always, regardless of AI state) ──
+
+export async function logMessageToSupabase(
+  clientId: string,
+  subscriberId: string,
+  content: string,
+  role: "user" | "assistant" | "assistant_manual",
+  igUsername?: string,
+  igName?: string,
+): Promise<void> {
+  if (!supabase) return;
+
+  const message = {
+    role: role === "assistant_manual" ? "assistant" : role,
+    content,
+    timestamp: new Date().toISOString(),
+    ...(role === "assistant_manual" ? { manual: true } : {}),
+  };
+
+  try {
+    // Check if conversation exists
+    const { data: existing } = await supabase
+      .from("conversations")
+      .select("id, messages, message_count")
+      .eq("client_id", clientId)
+      .eq("subscriber_id", subscriberId)
+      .single();
+
+    if (existing) {
+      // Update existing conversation
+      const messages = [...(existing.messages || []), message];
+      await supabase
+        .from("conversations")
+        .update({
+          messages,
+          message_count: messages.length,
+          last_message_at: new Date().toISOString(),
+          ...(igUsername ? { ig_username: igUsername } : {}),
+          ...(igName ? { ig_name: igName } : {}),
+        })
+        .eq("id", existing.id);
+    } else {
+      // Create new conversation — AI paused by default (manual mode)
+      await supabase
+        .from("conversations")
+        .insert({
+          client_id: clientId,
+          subscriber_id: subscriberId,
+          messages: [message],
+          message_count: 1,
+          outcome: "active",
+          phase: "opening",
+          lead_score: 0,
+          first_message_at: new Date().toISOString(),
+          last_message_at: new Date().toISOString(),
+          ai_paused: true,
+          ...(igUsername ? { ig_username: igUsername } : {}),
+          ...(igName ? { ig_name: igName } : {}),
+        });
+    }
+  } catch (err: any) {
+    logger.error("Supabase logMessageToSupabase failed", { error: err.message });
+  }
+}
+
 export { supabase };

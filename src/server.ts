@@ -13,7 +13,7 @@ import { detectPhase, calculateDelay, shouldUseVoiceForPhase } from "./phase";
 import { WebhookPayload } from "./types";
 import { detectAndScheduleFollowUps, processDueFollowUps } from "./follow-up";
 import { analyzeConversations, getResearchReport, loadLearnings } from "./researcher";
-import { supabase } from "./supabase";
+import { supabase, logMessageToSupabase } from "./supabase";
 
 const rateLimiter = new RateLimiter();
 
@@ -146,27 +146,46 @@ app.post("/webhook", async (req, res) => {
           continue;
         }
 
+        // ── ALWAYS log the incoming message to Supabase ──
         // Check if this message was sent BY the page (manual reply from coach)
         if (senderId === client.instagram?.accountId) {
           const recipientId = event.recipient?.id || "";
-          logger.info("Manual message from coach detected, pausing AI", { clientId: client.id, recipientId });
+          logger.info("Manual message from coach detected, logging and pausing AI", { clientId: client.id, recipientId });
+          await logMessageToSupabase(client.id, recipientId, messageText, "assistant_manual");
           await pauseConversation(client.id, recipientId, "manual_ig");
-          continue; // Skip AI processing — coach is handling this conversation
+          continue; // Don't process with AI
         }
 
-        // Check if conversation is paused (manual takeover active)
-        if (await isConversationPaused(client.id, senderId)) {
-          logger.info("Conversation paused (manual takeover), skipping AI", { clientId: client.id, senderId });
-          continue;
-        }
+        // Log the lead's message before any filtering
+        await logMessageToSupabase(client.id, senderId, messageText, "user");
 
-        // Check trigger keywords
+        // ── Check if AI is active for this conversation ──
         if (client.triggerKeywords?.length) {
           const msgLower = messageText.toLowerCase();
           const hasKeyword = client.triggerKeywords.some((kw) => msgLower.includes(kw.toLowerCase()));
-          const hasHistory = conversationHasHistory(client.id, senderId);
-          if (!hasKeyword && !hasHistory) {
-            logger.info("Skipping DM — no trigger keyword", { clientId: client.id, senderId });
+
+          if (hasKeyword) {
+            // Keyword detected — activate AI for this conversation
+            await resumeConversation(client.id, senderId);
+            logger.info("Trigger keyword detected, AI activated", { clientId: client.id, senderId });
+            // Continue to AI processing below
+          } else {
+            // No keyword — check if AI was previously activated
+            // Note: new conversations default to ai_paused=true (set by logMessageToSupabase above)
+            const paused = await isConversationPaused(client.id, senderId);
+            if (paused) {
+              // AI not active — message already logged above, just skip AI processing
+              logger.info("No AI active for this conversation, message logged only", { clientId: client.id, senderId });
+              continue;
+            }
+            // AI is active (ai_paused=false, was previously activated) — continue to processing
+          }
+        } else {
+          // No trigger keywords configured — check pause state
+          // Note: new conversations default to ai_paused=true (set by logMessageToSupabase above)
+          const paused = await isConversationPaused(client.id, senderId);
+          if (paused) {
+            logger.info("Conversation paused, skipping AI", { clientId: client.id, senderId });
             continue;
           }
         }
@@ -674,6 +693,20 @@ app.post("/pause/:clientId/:subscriberId", async (req, res) => {
 app.post("/resume/:clientId/:subscriberId", async (req, res) => {
   await resumeConversation(req.params.clientId, req.params.subscriberId);
   res.json({ status: "resumed" });
+});
+
+// Deploy AI — activate AI for a conversation (sets ai_paused=false)
+// The next incoming message from the lead will be processed by AI with full context
+app.post("/deploy-ai/:clientId/:subscriberId", async (req, res) => {
+  const { clientId, subscriberId } = req.params;
+  const client = loadClient(clientId);
+  if (!client) {
+    res.status(404).json({ error: "Client not found" });
+    return;
+  }
+
+  await resumeConversation(clientId, subscriberId);
+  res.json({ ok: true, message: "AI deployed. Will respond to next incoming message." });
 });
 
 // ── Research endpoints ──
