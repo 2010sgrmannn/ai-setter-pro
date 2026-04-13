@@ -128,16 +128,15 @@ app.post("/webhook", async (req, res) => {
 
     for (const entry of body.entry || []) {
       for (const event of entry.messaging || []) {
-        // Skip non-message events (reads, deliveries, echoes)
-        if (!event.message || event.message.is_echo) continue;
+        // Skip non-message events (reads, deliveries)
+        if (!event.message) continue;
 
         const igAccountId = entry.id;
         const senderId = event.sender.id;
+        const recipientId = event.recipient?.id || "";
         const messageText = event.message.text || "";
 
         if (!messageText.trim()) continue;
-
-        logger.info("DM received", { igAccountId, senderId, text: messageText, senderProfile: event.sender, fullEvent: JSON.stringify(event).slice(0, 500) });
 
         // Find which client this Instagram account belongs to
         const client = findClientByIgAccount(igAccountId);
@@ -146,15 +145,15 @@ app.post("/webhook", async (req, res) => {
           continue;
         }
 
-        // ── ALWAYS log the incoming message to Supabase ──
-        // Check if this message was sent BY the page (manual reply from coach)
-        if (senderId === client.instagram?.accountId) {
-          const recipientId = event.recipient?.id || "";
-          logger.info("Manual message from coach detected, logging and pausing AI", { clientId: client.id, recipientId });
+        // ── Handle echo messages (coach's manual replies from IG) ──
+        if (event.message.is_echo) {
+          logger.info("Coach manual reply detected (echo)", { clientId: client.id, recipientId, text: messageText });
           await logMessageToSupabase(client.id, recipientId, messageText, "assistant_manual");
           await pauseConversation(client.id, recipientId, "manual_ig");
-          continue; // Don't process with AI
+          continue;
         }
+
+        logger.info("DM received", { igAccountId, senderId, text: messageText });
 
         // Fetch display name from IG
         const profile = await fetchIgProfile(senderId, client.instagram?.accessToken || "");
