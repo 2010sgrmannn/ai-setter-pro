@@ -137,7 +137,7 @@ app.post("/webhook", async (req, res) => {
 
         if (!messageText.trim()) continue;
 
-        logger.info("DM received", { igAccountId, senderId, text: messageText });
+        logger.info("DM received", { igAccountId, senderId, text: messageText, senderProfile: event.sender, fullEvent: JSON.stringify(event).slice(0, 500) });
 
         // Find which client this Instagram account belongs to
         const client = findClientByIgAccount(igAccountId);
@@ -156,11 +156,8 @@ app.post("/webhook", async (req, res) => {
           continue; // Don't process with AI
         }
 
-        // Fetch IG profile for username/name
-        const profile = await fetchIgProfile(senderId, client.instagram?.accessToken || "");
-
         // Log the lead's message before any filtering
-        await logMessageToSupabase(client.id, senderId, messageText, "user", profile?.username, profile?.name);
+        await logMessageToSupabase(client.id, senderId, messageText, "user");
 
         // ── Check if AI is active for this conversation ──
         if (client.triggerKeywords?.length) {
