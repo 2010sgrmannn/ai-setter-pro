@@ -13,6 +13,7 @@ import { detectPhase, calculateDelay, shouldUseVoiceForPhase } from "./phase";
 import { WebhookPayload } from "./types";
 import { detectAndScheduleFollowUps, processDueFollowUps } from "./follow-up";
 import { analyzeConversations, getResearchReport, loadLearnings } from "./researcher";
+import { supabase } from "./supabase";
 
 const rateLimiter = new RateLimiter();
 
@@ -84,6 +85,37 @@ function flushMessages(key: string): void {
   });
 }
 
+// ── Pause/Resume conversation (manual takeover) ──
+
+async function pauseConversation(clientId: string, subscriberId: string, pausedBy: string): Promise<void> {
+  if (!supabase) return;
+  await supabase
+    .from("conversations")
+    .update({ ai_paused: true, paused_at: new Date().toISOString(), paused_by: pausedBy })
+    .eq("client_id", clientId)
+    .eq("subscriber_id", subscriberId);
+}
+
+async function resumeConversation(clientId: string, subscriberId: string): Promise<void> {
+  if (!supabase) return;
+  await supabase
+    .from("conversations")
+    .update({ ai_paused: false, paused_at: null, paused_by: null })
+    .eq("client_id", clientId)
+    .eq("subscriber_id", subscriberId);
+}
+
+async function isConversationPaused(clientId: string, subscriberId: string): Promise<boolean> {
+  if (!supabase) return false;
+  const { data } = await supabase
+    .from("conversations")
+    .select("ai_paused")
+    .eq("client_id", clientId)
+    .eq("subscriber_id", subscriberId)
+    .single();
+  return data?.ai_paused === true;
+}
+
 // ── Meta Webhook — Receives all incoming Instagram DMs ──
 app.post("/webhook", async (req, res) => {
   // Always respond 200 immediately — Meta requires this within 5 seconds
@@ -111,6 +143,20 @@ app.post("/webhook", async (req, res) => {
         const client = findClientByIgAccount(igAccountId);
         if (!client) {
           logger.error("No client found for IG account", { igAccountId });
+          continue;
+        }
+
+        // Check if this message was sent BY the page (manual reply from coach)
+        if (senderId === client.instagram?.accountId) {
+          const recipientId = event.recipient?.id || "";
+          logger.info("Manual message from coach detected, pausing AI", { clientId: client.id, recipientId });
+          await pauseConversation(client.id, recipientId, "manual_ig");
+          continue; // Skip AI processing — coach is handling this conversation
+        }
+
+        // Check if conversation is paused (manual takeover active)
+        if (await isConversationPaused(client.id, senderId)) {
+          logger.info("Conversation paused (manual takeover), skipping AI", { clientId: client.id, senderId });
           continue;
         }
 
@@ -616,6 +662,18 @@ app.post("/reload/:clientId", (req, res) => {
 app.post("/reset/:clientId/:subscriberId", (req, res) => {
   clearHistory(req.params.clientId, req.params.subscriberId);
   res.json({ status: "cleared" });
+});
+
+// Pause AI for a conversation (manual takeover)
+app.post("/pause/:clientId/:subscriberId", async (req, res) => {
+  await pauseConversation(req.params.clientId, req.params.subscriberId, "dashboard");
+  res.json({ status: "paused" });
+});
+
+// Resume AI for a conversation
+app.post("/resume/:clientId/:subscriberId", async (req, res) => {
+  await resumeConversation(req.params.clientId, req.params.subscriberId);
+  res.json({ status: "resumed" });
 });
 
 // ── Research endpoints ──
