@@ -36,21 +36,25 @@ export async function upsertConversation(data: {
   if (!supabase) return null;
 
   try {
-    // Check if conversation exists
-    const { data: existing } = await supabase
+    // Check if conversation exists — use limit(1) to handle duplicates
+    const { data: rows } = await supabase
       .from("conversations")
       .select("id")
       .eq("client_id", data.clientId)
       .eq("subscriber_id", data.subscriberId)
-      .single();
+      .order("message_count", { ascending: false })
+      .limit(1);
+
+    const existing = rows?.[0];
 
     if (existing) {
       // Merge messages: fetch existing, append only new ones
-      const { data: current } = await supabase
+      const { data: currentRows } = await supabase
         .from("conversations")
         .select("messages")
         .eq("id", existing.id)
-        .single();
+        .limit(1);
+      const current = currentRows?.[0];
       const existingMsgs: any[] = current?.messages || [];
       const existingContents = new Set(existingMsgs.map((m: any) => `${m.role}:${m.content}`));
       const newMsgs = data.messages.filter((m: any) => !existingContents.has(`${m.role}:${m.content}`));
