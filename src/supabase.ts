@@ -348,13 +348,16 @@ export async function logMessageToSupabase(
   };
 
   try {
-    // Check if conversation exists
-    const { data: existing } = await supabase
+    // Check if conversation exists — use limit 1 to handle duplicates
+    const { data: rows } = await supabase
       .from("conversations")
       .select("id, messages, message_count")
       .eq("client_id", clientId)
       .eq("subscriber_id", subscriberId)
-      .single();
+      .order("message_count", { ascending: false })
+      .limit(1);
+
+    const existing = rows?.[0];
 
     if (existing) {
       // Update existing conversation
