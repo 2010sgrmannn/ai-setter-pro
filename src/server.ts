@@ -147,9 +147,22 @@ app.post("/webhook", async (req, res) => {
 
         // ── Handle echo messages (coach's manual replies from IG) ──
         if (event.message.is_echo) {
-          logger.info("Coach manual reply detected (echo)", { clientId: client.id, recipientId, text: messageText });
-          await logMessageToSupabase(client.id, recipientId, messageText, "assistant_manual");
-          await pauseConversation(client.id, recipientId, "manual_ig");
+          // Only log if conversation already exists (don't create new convos from outgoing DMs)
+          if (supabase) {
+            const { data: existingConvo } = await supabase
+              .from("conversations")
+              .select("id")
+              .eq("client_id", client.id)
+              .eq("subscriber_id", recipientId)
+              .limit(1);
+            if (existingConvo?.length) {
+              logger.info("Coach manual reply logged", { clientId: client.id, recipientId, text: messageText });
+              await logMessageToSupabase(client.id, recipientId, messageText, "assistant_manual");
+              await pauseConversation(client.id, recipientId, "manual_ig");
+            } else {
+              logger.info("Coach outgoing DM skipped — no existing conversation", { clientId: client.id, recipientId });
+            }
+          }
           continue;
         }
 
