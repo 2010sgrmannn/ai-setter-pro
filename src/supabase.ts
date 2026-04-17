@@ -285,6 +285,7 @@ export async function getGhostedConversations(
       .from("conversations")
       .select("*")
       .eq("outcome", "active")
+      .eq("ai_paused", false)
       .lt("last_message_at", cutoff)
       .gte("message_count", 3);
 

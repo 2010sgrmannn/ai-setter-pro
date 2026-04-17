@@ -55,7 +55,7 @@ export function instantFilter(text: string, event: any, hasHistory: boolean): Fi
   }
 
   // Spam patterns
-  const spamPatterns = /\b(follow me|check my bio|collab\??|dm me on telegram|whatsapp|crypto|nft|forex signal|free money|link in bio|onlyfans|subscribe|giveaway)\b/i;
+  const spamPatterns = /\b(follow me|check my bio|collab\??|dm me on telegram|whatsapp|crypto|nft|forex signal|free money|link in bio|onlyfans|subscribe|giveaway|shoutout|paid promot|boost your (reach|followers|engagement)|increase your followers|feature your|grow your (account|page|following)|promo package|we('d| would) love to (feature|promote)|tag.{0,10}mention.{0,10}highlight|marketing service|social media (service|growth|management)|buy followers|organic growth service)\b/i;
   if (spamPatterns.test(t)) {
     return { action: "skip", reason: "spam" };
   }

@@ -30,7 +30,7 @@ function loadHistory(clientId: string, subscriberId: string): MessageHistory {
   return [];
 }
 
-function saveHistory(clientId: string, subscriberId: string, history: MessageHistory): void {
+export function saveHistory(clientId: string, subscriberId: string, history: MessageHistory): void {
   fs.writeFileSync(historyPath(clientId, subscriberId), JSON.stringify(history));
 }
 

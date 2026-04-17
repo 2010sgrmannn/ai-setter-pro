@@ -3,7 +3,7 @@ import path from "path";
 import { config } from "./config";
 import { logger } from "./logger";
 import { loadClient, reloadClient, listClients, findClientByIgAccount, loadAllClients } from "./clients";
-import { handleMessage, clearHistory, conversationHasHistory, generateHaikuAck } from "./conversation";
+import { handleMessage, clearHistory, conversationHasHistory, generateHaikuAck, saveHistory } from "./conversation";
 import { generateSpeech, cleanupAudio } from "./elevenlabs";
 import { sendInstagramText, sendInstagramAudio, sendTypingOn, sleep, fetchIgProfile } from "./instagram";
 import { instantFilter, classifyWithHaiku } from "./filter";
@@ -275,8 +275,12 @@ async function processMessage(
     leadScore: context.leadScore,
   });
 
-  // Split reply into parts
-  const parts = reply
+  // Detect [END] tag — AI wants to close this conversation
+  const aiEnded = /\[END\]/i.test(reply);
+
+  // Strip [END] tag and split reply into parts
+  const cleanReply = reply.replace(/\s*\[END\]\s*/gi, "").trim();
+  const parts = cleanReply
     .split("|||")
     .map((s) => s.replace(/\n/g, " ").replace(/[—–-]/g, "").trim())
     .filter(Boolean);
@@ -344,11 +348,18 @@ async function processMessage(
     }
   }
 
+  // If AI ended the conversation, pause it so we leave them on seen going forward
+  if (aiEnded) {
+    await pauseConversation(client.id, senderId, "ai_ended");
+    logger.info("AI ended conversation — paused", { clientId: client.id, senderId });
+  }
+
   logger.info("Response complete", {
     clientId: client.id,
     senderId,
     intent,
     useVoice,
+    aiEnded,
     parts: parts.length,
     duration: Date.now() - startTime,
   });
@@ -711,7 +722,7 @@ app.post("/resume/:clientId/:subscriberId", async (req, res) => {
 });
 
 // Deploy AI — activate AI for a conversation (sets ai_paused=false)
-// The next incoming message from the lead will be processed by AI with full context
+// Checks for unreplied messages and responds immediately if found
 app.post("/deploy-ai/:clientId/:subscriberId", async (req, res) => {
   const { clientId, subscriberId } = req.params;
   const client = loadClient(clientId);
@@ -721,7 +732,56 @@ app.post("/deploy-ai/:clientId/:subscriberId", async (req, res) => {
   }
 
   await resumeConversation(clientId, subscriberId);
-  res.json({ ok: true, message: "AI deployed. Will respond to next incoming message." });
+
+  // Check Supabase for unreplied messages from the lead
+  let hasUnreplied = false;
+  if (supabase) {
+    try {
+      const { data: rows } = await supabase
+        .from("conversations")
+        .select("messages")
+        .eq("client_id", clientId)
+        .eq("subscriber_id", subscriberId)
+        .order("message_count", { ascending: false })
+        .limit(1);
+
+      const convo = rows?.[0];
+      if (convo?.messages?.length) {
+        const lastMsg = convo.messages[convo.messages.length - 1];
+
+        if (lastMsg.role === "user") {
+          hasUnreplied = true;
+
+          // Sync full conversation history (minus last user msg) to file-based history
+          // so AI has context from manual coach replies during the pause
+          const priorMessages = convo.messages.slice(0, -1).map((m: any) => ({
+            role: m.role as "user" | "assistant",
+            content: m.content,
+          }));
+          saveHistory(clientId, subscriberId, priorMessages);
+
+          // Process the unreplied message immediately (non-blocking)
+          logger.info("Deploy AI: unreplied message found, responding now", {
+            clientId, subscriberId, text: lastMsg.content,
+          });
+          processMessage(client, subscriberId, lastMsg.content).catch((err) => {
+            logger.error("Deploy AI: auto-reply failed", {
+              clientId, subscriberId, error: err.message,
+            });
+          });
+        }
+      }
+    } catch (err: any) {
+      logger.error("Deploy AI: Supabase check failed", { clientId, subscriberId, error: err.message });
+    }
+  }
+
+  res.json({
+    ok: true,
+    message: hasUnreplied
+      ? "AI deployed and responding to unreplied message now."
+      : "AI deployed. Will respond to next incoming message.",
+  });
 });
 
 // ── Research endpoints ──

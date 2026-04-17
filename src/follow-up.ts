@@ -68,6 +68,29 @@ export async function detectAndScheduleFollowUps(): Promise<void> {
     logger.info("Checking ghosted conversations", { count: ghosted.length });
 
     for (const convo of ghosted) {
+      // Skip if AI never replied in this conversation — it's coach-handled
+      const msgs = convo.messages || [];
+      const aiReplied = msgs.some((m: any) => m.role === "assistant" && !m.manual);
+      if (!aiReplied) {
+        logger.info("Skip follow-up — AI never replied (coach-handled convo)", {
+          clientId: convo.client_id,
+          subscriberId: convo.subscriber_id,
+        });
+        continue;
+      }
+
+      // Skip if last message was from the lead — WE need to reply, not follow up
+      if (msgs.length) {
+        const lastMsg = msgs[msgs.length - 1];
+        if (lastMsg.role === "user") {
+          logger.info("Skip follow-up — last message was from lead (we owe a reply)", {
+            clientId: convo.client_id,
+            subscriberId: convo.subscriber_id,
+          });
+          continue;
+        }
+      }
+
       const existingCount = await getFollowUpCount(convo.id);
 
       // All 3 follow-ups sent with no reply — mark as ghosted
