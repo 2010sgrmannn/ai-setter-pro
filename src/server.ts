@@ -815,14 +815,8 @@ app.listen(config.port, () => {
   logger.info(`Clients: ${listClients().join(", ") || "none"}`);
   logger.info(`Webhook: ${config.baseUrl}/webhook`);
 
-  // ── Follow-up intervals ──
-  setInterval(() => {
-    detectAndScheduleFollowUps().catch((err) => logger.error("Follow-up detection interval error", { error: err.message }));
-  }, 30 * 60 * 1000); // every 30 min
-
-  setInterval(() => {
-    processDueFollowUps().catch((err) => logger.error("Follow-up processing interval error", { error: err.message }));
-  }, 5 * 60 * 1000); // every 5 min
+  // Follow-ups disabled — was sending to coach-handled convos
+  // TODO: re-enable once dashboard has manual follow-up controls
 });
 
 export default app;
