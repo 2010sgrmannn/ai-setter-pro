@@ -196,12 +196,19 @@ app.post("/webhook", async (req, res) => {
             // AI is active (ai_paused=false, was previously activated) — continue to processing
           }
         } else {
-          // No trigger keywords configured — check pause state
-          // Note: new conversations default to ai_paused=true (set by logMessageToSupabase above)
+          // No trigger keywords configured — AI handles all DMs
           const paused = await isConversationPaused(client.id, senderId);
           if (paused) {
-            logger.info("Conversation paused, skipping AI", { clientId: client.id, senderId });
-            continue;
+            // New conversation (no local history) → auto-activate AI
+            const hasLocalHistory = conversationHasHistory(client.id, senderId);
+            if (!hasLocalHistory) {
+              await resumeConversation(client.id, senderId);
+              logger.info("Auto-activating AI for new conversation", { clientId: client.id, senderId });
+            } else {
+              // Existing conversation paused by coach or AI — respect it
+              logger.info("Conversation paused, skipping AI", { clientId: client.id, senderId });
+              continue;
+            }
           }
         }
 
@@ -666,7 +673,8 @@ app.post("/demo/:clientId", async (req, res) => {
 
     const { reply, intent, shouldShowBookingLink, suggestions } = await handleMessage(demoClient, payload);
 
-    const parts = reply
+    const cleanReply = reply.replace(/\s*\[END\]\s*/gi, "").trim();
+    const parts = cleanReply
       .split("|||")
       .map((s) => s.replace(/\n/g, " ").replace(/[—–-]/g, "").trim())
       .filter(Boolean);
