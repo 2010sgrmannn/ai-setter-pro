@@ -28,6 +28,108 @@ app.get("/health", (_req, res) => {
   res.json({ status: "ok", clients: listClients(), timestamp: new Date().toISOString() });
 });
 
+// ── Legal pages (required for Meta App publishing) ──
+
+const LEGAL_PAGE_STYLE = `
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 760px; margin: 40px auto; padding: 0 24px; line-height: 1.6; color: #222; }
+    h1 { border-bottom: 2px solid #eee; padding-bottom: 12px; }
+    h2 { margin-top: 32px; color: #333; }
+    a { color: #0066cc; }
+    .updated { color: #888; font-size: 0.9em; }
+  </style>
+`;
+
+app.get("/privacy", (_req, res) => {
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.send(`<!doctype html><html><head><meta charset="utf-8"><title>Privacy Policy</title>${LEGAL_PAGE_STYLE}</head><body>
+    <h1>Privacy Policy</h1>
+    <p class="updated">Last updated: ${new Date().toISOString().split("T")[0]}</p>
+
+    <p>This service ("AI Setter Pro") provides automated Instagram Direct Message responses on behalf of businesses, coaches, and creators who use the platform. This policy explains what data we collect, how we use it, and how you can request its deletion.</p>
+
+    <h2>Information We Collect</h2>
+    <p>When a person sends a Direct Message to an Instagram business account using this service, we receive and process:</p>
+    <ul>
+      <li>The Instagram User ID of the sender</li>
+      <li>The public display name and profile information available via the Instagram Graph API</li>
+      <li>The content of messages sent to the business account</li>
+      <li>Timestamps of incoming and outgoing messages</li>
+    </ul>
+
+    <h2>How We Use the Information</h2>
+    <p>The data is used solely to:</p>
+    <ul>
+      <li>Generate and deliver automated replies via the Instagram Messaging API</li>
+      <li>Maintain conversation context across multiple messages within a single conversation</li>
+      <li>Allow the business owner to review prior conversations</li>
+      <li>Improve the quality of automated responses through aggregated analysis</li>
+    </ul>
+    <p>We do not sell, rent, or share message contents with any third party for marketing purposes.</p>
+
+    <h2>Data Storage and Retention</h2>
+    <p>Conversation data is stored on secured infrastructure (Railway, Supabase). Messages are retained for as long as the business account remains active on the platform, and may be deleted at any time on request.</p>
+
+    <h2>Third-Party Services</h2>
+    <p>This service uses Anthropic's Claude API to generate replies. Message content is transmitted to Anthropic for inference but is not retained by Anthropic for training. The service may also use ElevenLabs for voice generation when enabled.</p>
+
+    <h2>Your Rights</h2>
+    <p>You have the right to request access to, correction of, or deletion of any data this service holds about you. See our <a href="/data-deletion">Data Deletion Instructions</a> for the specific process.</p>
+
+    <h2>Contact</h2>
+    <p>For privacy questions or data requests, contact: <a href="mailto:sergio@colossumgroup.com">sergio@colossumgroup.com</a></p>
+  </body></html>`);
+});
+
+app.get("/data-deletion", (_req, res) => {
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.send(`<!doctype html><html><head><meta charset="utf-8"><title>Data Deletion Instructions</title>${LEGAL_PAGE_STYLE}</head><body>
+    <h1>Data Deletion Instructions</h1>
+    <p class="updated">Last updated: ${new Date().toISOString().split("T")[0]}</p>
+
+    <p>If you have sent Direct Messages to an Instagram business account that uses AI Setter Pro and you would like the conversation data associated with your account deleted, please follow these instructions.</p>
+
+    <h2>How to Request Deletion</h2>
+    <p>Send an email to <a href="mailto:sergio@colossumgroup.com">sergio@colossumgroup.com</a> from any address, including the following information:</p>
+    <ul>
+      <li>The Instagram username of the business account you messaged</li>
+      <li>Your Instagram username (the sender)</li>
+      <li>The subject line: <strong>"Data Deletion Request"</strong></li>
+    </ul>
+
+    <h2>What Happens Next</h2>
+    <p>Within 30 days of receiving your request, all conversation history associated with your Instagram User ID will be permanently deleted from our database. You will receive a confirmation email once the deletion is complete.</p>
+
+    <h2>Contact</h2>
+    <p>Questions: <a href="mailto:sergio@colossumgroup.com">sergio@colossumgroup.com</a></p>
+  </body></html>`);
+});
+
+app.get("/terms", (_req, res) => {
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.send(`<!doctype html><html><head><meta charset="utf-8"><title>Terms of Service</title>${LEGAL_PAGE_STYLE}</head><body>
+    <h1>Terms of Service</h1>
+    <p class="updated">Last updated: ${new Date().toISOString().split("T")[0]}</p>
+
+    <p>By using or interacting with an Instagram business account that is powered by AI Setter Pro, you agree to the following terms.</p>
+
+    <h2>Service Description</h2>
+    <p>AI Setter Pro is an automated messaging service that generates replies to Instagram Direct Messages on behalf of business account owners. Replies are generated by AI and may not always be accurate or appropriate for every situation.</p>
+
+    <h2>Acceptable Use</h2>
+    <p>You agree not to use the service to send spam, harassment, illegal content, or to attempt to disrupt the operation of the service.</p>
+
+    <h2>No Warranty</h2>
+    <p>The service is provided "as is" without warranty of any kind. The operators are not liable for any damages arising from the use or inability to use the service.</p>
+
+    <h2>Privacy</h2>
+    <p>Your use is also governed by our <a href="/privacy">Privacy Policy</a>.</p>
+
+    <h2>Contact</h2>
+    <p><a href="mailto:sergio@colossumgroup.com">sergio@colossumgroup.com</a></p>
+  </body></html>`);
+});
+
 // ── Meta Webhook Verification ──
 // When you configure the webhook in Meta Developer, it sends a GET request to verify
 app.get("/webhook", (req, res) => {
