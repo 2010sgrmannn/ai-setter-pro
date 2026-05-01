@@ -77,7 +77,7 @@ app.get("/privacy", (_req, res) => {
     <p>You have the right to request access to, correction of, or deletion of any data this service holds about you. See our <a href="/data-deletion">Data Deletion Instructions</a> for the specific process.</p>
 
     <h2>Contact</h2>
-    <p>For privacy questions or data requests, contact: <a href="mailto:sergio@colossumgroup.com">sergio@colossumgroup.com</a></p>
+    <p>For privacy questions or data requests, contact: <a href="mailto:joao@lovevault.io">joao@lovevault.io</a></p>
   </body></html>`);
 });
 
@@ -90,7 +90,7 @@ app.get("/data-deletion", (_req, res) => {
     <p>If you have sent Direct Messages to an Instagram business account that uses AI Setter Pro and you would like the conversation data associated with your account deleted, please follow these instructions.</p>
 
     <h2>How to Request Deletion</h2>
-    <p>Send an email to <a href="mailto:sergio@colossumgroup.com">sergio@colossumgroup.com</a> from any address, including the following information:</p>
+    <p>Send an email to <a href="mailto:joao@lovevault.io">joao@lovevault.io</a> from any address, including the following information:</p>
     <ul>
       <li>The Instagram username of the business account you messaged</li>
       <li>Your Instagram username (the sender)</li>
@@ -101,7 +101,7 @@ app.get("/data-deletion", (_req, res) => {
     <p>Within 30 days of receiving your request, all conversation history associated with your Instagram User ID will be permanently deleted from our database. You will receive a confirmation email once the deletion is complete.</p>
 
     <h2>Contact</h2>
-    <p>Questions: <a href="mailto:sergio@colossumgroup.com">sergio@colossumgroup.com</a></p>
+    <p>Questions: <a href="mailto:joao@lovevault.io">joao@lovevault.io</a></p>
   </body></html>`);
 });
 
@@ -126,7 +126,7 @@ app.get("/terms", (_req, res) => {
     <p>Your use is also governed by our <a href="/privacy">Privacy Policy</a>.</p>
 
     <h2>Contact</h2>
-    <p><a href="mailto:sergio@colossumgroup.com">sergio@colossumgroup.com</a></p>
+    <p><a href="mailto:joao@lovevault.io">joao@lovevault.io</a></p>
   </body></html>`);
 });
 
