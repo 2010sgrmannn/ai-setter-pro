@@ -209,13 +209,18 @@ async function resumeConversation(clientId: string, subscriberId: string): Promi
 
 async function isConversationPaused(clientId: string, subscriberId: string): Promise<boolean> {
   if (!supabase) return false;
+  // NOTE: use limit(1) + ordering instead of .single() because duplicate
+  // conversation rows can exist for the same (client_id, subscriber_id) pair.
+  // .single() returns null when multiple rows match, which would incorrectly
+  // unpause conversations that the AI explicitly ended.
   const { data } = await supabase
     .from("conversations")
     .select("ai_paused")
     .eq("client_id", clientId)
     .eq("subscriber_id", subscriberId)
-    .single();
-  return data?.ai_paused === true;
+    .order("last_message_at", { ascending: false })
+    .limit(1);
+  return data?.[0]?.ai_paused === true;
 }
 
 // ── Meta Webhook — Receives all incoming Instagram DMs ──
