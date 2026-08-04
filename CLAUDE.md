@@ -23,6 +23,14 @@ The bot uses a phase-based system prompt that adapts to where the conversation i
 - **`src/rate-limiter.ts`** — sliding window rate limiter (Instagram 200 DM/hr protection)
 - **`src/follow-up.ts`** — ghosted lead recovery (24/48/72hr auto-messages)
 - **`src/researcher.ts`** — autoresearcher that analyzes winning conversations and extracts insights
+- **`src/escalation.ts`** — smart escalation: AI flags low-confidence convos for humans + drafts suggested replies
+- **`src/away.ts`** — away mode: AI covers all convos while coach is out, then generates a return debrief
+- **`src/experiments.ts`** — A/B testing engine (opener/objection/CTA variants + per-variant booking stats)
+- **`src/distribution.ts`** — percentage-based AI/human lead routing with performance comparison
+- **`src/tags.ts`** — lead tags (hot/nurture/time_waster) + tag rules for which lead types AI handles
+- **`src/stage.ts`** — 7-stage funnel tracking (opener → nurture → cta → objection_handling → follow_up → booked)
+- **`src/convo-meta.ts`** — per-conversation metadata (tags, stage, escalation state), file-backed + Supabase mirror
+- **`src/store.ts`** — JSON file store under `data/` (everything works without Supabase)
 - **`src/supabase.ts`** — Supabase client for conversation logging + analytics
 - **`src/instagram.ts`** — Instagram Graph API wrapper + profile lookup
 - **`src/elevenlabs.ts`** — voice note generation
@@ -192,6 +200,14 @@ Optional:
 - `POST /research/run` — trigger the autoresearcher manually
 - `GET /research/report` — human-readable research report
 - `GET /research/learnings` — raw learnings JSON
+- `GET /conversations/{clientId}` — dashboard inbox (add `?tag=hot` to filter)
+- `GET /escalations/{clientId}` — convos flagged "human required" + suggested replies
+- `POST /away/{clientId}/start` / `POST /away/{clientId}/end` — away mode + return debrief
+- `POST /experiments/{clientId}` / `GET /experiments/{clientId}` — A/B tests + stats
+- `GET|POST /distribution/{clientId}` — % of new leads AI handles + AI-vs-human stats
+- `POST /tags/{clientId}/{subscriberId}` / `POST /tag-rules/{clientId}` — lead tags + tag-triggered AI
+
+See `MOCHI-PARITY.md` for the full feature map (smart escalation, away mode, A/B testing, distribution, tags, hard rules) and request/response shapes.
 
 ---
 

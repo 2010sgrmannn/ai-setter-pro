@@ -3,7 +3,13 @@ import path from "path";
 import { config } from "./config";
 import { logger } from "./logger";
 import { loadClient, reloadClient, listClients, findClientByIgAccount, loadAllClients } from "./clients";
-import { handleMessage, clearHistory, conversationHasHistory, generateHaikuAck, saveHistory } from "./conversation";
+import { handleMessage, clearHistory, conversationHasHistory, generateHaikuAck, saveHistory, loadHistory } from "./conversation";
+import { getConvoMeta, updateConvoMeta, addTags, removeTags } from "./convo-meta";
+import { applyAutoTag, tagBlocksAI, getTagRules, setTagRules, listByTag } from "./tags";
+import { getAssignment, setAiPercentage, getDistributionStats } from "./distribution";
+import { createExperiment, stopExperiment, getExperimentStats } from "./experiments";
+import { assessEscalation, escalateConversation, resolveEscalation, listEscalations, generateSuggestedReply } from "./escalation";
+import { isAway, startAway, endAway, getAwaySession, recordAwayActivity } from "./away";
 import { generateSpeech, cleanupAudio } from "./elevenlabs";
 import { sendInstagramText, sendInstagramAudio, sendTypingOn, sleep, fetchIgProfile } from "./instagram";
 import { instantFilter, classifyWithHaiku } from "./filter";
@@ -281,8 +287,35 @@ app.post("/webhook", async (req, res) => {
         // Log the lead's message before any filtering
         await logMessageToSupabase(client.id, senderId, messageText, "user", undefined, profile?.name);
 
+        // ── Escalated conversations wait for a human — no AI, no exceptions ──
+        const meta = getConvoMeta(client.id, senderId);
+        if (meta.needsHuman) {
+          logger.info("Conversation escalated — waiting on human, message logged only", { clientId: client.id, senderId });
+          continue;
+        }
+
+        // ── Away mode — AI covers everything while the coach is out ──
+        const away = isAway(client.id);
+
+        // ── Percentage-based distribution — is this lead AI's or a human's? ──
+        const assignment = getAssignment(client, senderId);
+        if (assignment === "human" && !away) {
+          logger.info("Lead assigned to human setter — message logged only", { clientId: client.id, senderId });
+          continue;
+        }
+
+        // ── Tag rules — does the AI handle this lead type? ──
+        const tagBlock = tagBlocksAI(client, senderId);
+        if (tagBlock && !away) {
+          logger.info("Tag rules route this lead to a human", { clientId: client.id, senderId, reason: tagBlock });
+          continue;
+        }
+
         // ── Check if AI is active for this conversation ──
-        if (client.triggerKeywords?.length) {
+        if (away) {
+          // Away mode: AI handles every conversation until the coach is back
+          await resumeConversation(client.id, senderId);
+        } else if (client.triggerKeywords?.length) {
           const msgLower = messageText.toLowerCase();
           const hasKeyword = client.triggerKeywords.some((kw) => msgLower.includes(kw.toLowerCase()));
 
@@ -333,6 +366,11 @@ app.post("/webhook", async (req, res) => {
         if (filterResult.action === "classify") {
           leadScore = await classifyWithHaiku(messageText, client.audience || "people looking for help");
           logger.info("Tier 2 classified", { clientId: client.id, senderId, score: leadScore.score, intent: leadScore.intent });
+          // Real classification can move a lead's tag in either direction
+          applyAutoTag(client.id, senderId, leadScore.score);
+        } else {
+          // Default score only sets an initial tag — never downgrades a hot lead
+          applyAutoTag(client.id, senderId, leadScore.score, { onlyUpgrade: true });
         }
 
         // ── TIER 3: Smart routing ──
@@ -398,6 +436,21 @@ async function processMessage(
     .split("|||")
     .map((s) => s.replace(/\n/g, " ").replace(/[—–-]/g, "").trim())
     .filter(Boolean);
+
+  // ── Smart escalation — hold the reply and hand off when confidence is low ──
+  const history = loadHistory(client.id, senderId);
+  const escalation = await assessEscalation(client, messageText, cleanReply, history);
+  if (escalation.escalate) {
+    // The draft never went out — remove it from history so the record is honest
+    const last = history[history.length - 1];
+    if (last?.role === "assistant" && last.content === reply) {
+      saveHistory(client.id, senderId, history.slice(0, -1));
+    }
+    await escalateConversation(client.id, senderId, escalation.reason || "AI confidence low", parts.join(" "));
+    recordAwayActivity(client.id, senderId, { escalated: true });
+    logger.info("Reply held — escalated to human", { clientId: client.id, senderId, reason: escalation.reason });
+    return;
+  }
 
   const ig = client.instagram;
   if (!ig?.accessToken) return;
@@ -467,6 +520,13 @@ async function processMessage(
     await pauseConversation(client.id, senderId, "ai_ended");
     logger.info("AI ended conversation — paused", { clientId: client.id, senderId });
   }
+
+  // Track this exchange for the away-mode debrief
+  const convoMeta = getConvoMeta(client.id, senderId);
+  recordAwayActivity(client.id, senderId, {
+    stage: convoMeta.stage,
+    booked: convoMeta.stage === "booked",
+  });
 
   logger.info("Response complete", {
     clientId: client.id,
@@ -897,6 +957,170 @@ app.post("/deploy-ai/:clientId/:subscriberId", async (req, res) => {
       ? "AI deployed and responding to unreplied message now."
       : "AI deployed. Will respond to next incoming message.",
   });
+});
+
+// ── Conversations (dashboard inbox) ──
+
+app.get("/conversations/:clientId", async (req, res) => {
+  const { clientId } = req.params;
+  const tag = typeof req.query.tag === "string" ? req.query.tag : undefined;
+
+  if (supabase) {
+    try {
+      let query = supabase
+        .from("conversations")
+        .select("id, subscriber_id, ig_username, ig_name, message_count, outcome, phase, stage, tags, needs_human, escalation_reason, suggested_reply, ai_paused, lead_score, last_message_at")
+        .eq("client_id", clientId)
+        .order("last_message_at", { ascending: false })
+        .limit(200);
+      if (tag) query = query.contains("tags", [tag]);
+      const { data, error } = await query;
+      if (!error && data) {
+        res.json({ source: "supabase", conversations: data });
+        return;
+      }
+    } catch { /* fall through to file store */ }
+  }
+
+  res.json({ source: "files", conversations: listByTag(clientId, tag) });
+});
+
+app.get("/conversations/:clientId/:subscriberId", (req, res) => {
+  const { clientId, subscriberId } = req.params;
+  res.json({
+    meta: getConvoMeta(clientId, subscriberId),
+    messages: loadHistory(clientId, subscriberId),
+  });
+});
+
+// ── Smart escalation ──
+
+// Conversations flagged "AI confidence low — human required"
+app.get("/escalations/:clientId", (req, res) => {
+  res.json({ escalations: listEscalations(req.params.clientId) });
+});
+
+// Human handled it — clear the flag (pass {"resumeAI": true} to hand back to AI)
+app.post("/escalations/:clientId/:subscriberId/resolve", async (req, res) => {
+  const { clientId, subscriberId } = req.params;
+  resolveEscalation(clientId, subscriberId);
+  const resumeAI = req.body?.resumeAI === true;
+  if (resumeAI) await resumeConversation(clientId, subscriberId);
+  res.json({ status: "resolved", aiResumed: resumeAI });
+});
+
+// Draft a suggested reply for the human setter ("Use suggestion" flow)
+app.post("/suggest/:clientId/:subscriberId", async (req, res) => {
+  const { clientId, subscriberId } = req.params;
+  const client = loadClient(clientId);
+  if (!client) {
+    res.status(404).json({ error: "Unknown client" });
+    return;
+  }
+  try {
+    const suggestion = await generateSuggestedReply(client, loadHistory(clientId, subscriberId));
+    updateConvoMeta(clientId, subscriberId, { suggestedReply: suggestion });
+    res.json({ suggestion });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Away mode ──
+
+app.get("/away/:clientId", (req, res) => {
+  const session = getAwaySession(req.params.clientId);
+  res.json({ away: session?.active === true, session });
+});
+
+app.post("/away/:clientId/start", (req, res) => {
+  res.json(startAway(req.params.clientId));
+});
+
+// Ends away mode and returns the debrief: what the AI did while you were gone
+app.post("/away/:clientId/end", async (req, res) => {
+  const debrief = await endAway(req.params.clientId);
+  if (!debrief) {
+    res.status(400).json({ error: "Away mode is not active" });
+    return;
+  }
+  res.json(debrief);
+});
+
+// ── A/B testing ──
+
+app.get("/experiments/:clientId", (req, res) => {
+  res.json({ experiments: getExperimentStats(req.params.clientId) });
+});
+
+// Body: { name, target?: "opener"|"objection"|"cta"|"custom", variants: [{ name?, instruction }, ...] }
+app.post("/experiments/:clientId", (req, res) => {
+  try {
+    res.json(createExperiment(req.params.clientId, req.body || {}));
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post("/experiments/:clientId/:experimentId/stop", (req, res) => {
+  const exp = stopExperiment(req.params.clientId, req.params.experimentId);
+  if (!exp) {
+    res.status(404).json({ error: "Experiment not found" });
+    return;
+  }
+  res.json(exp);
+});
+
+// ── Percentage-based distribution ──
+
+app.get("/distribution/:clientId", (req, res) => {
+  const client = loadClient(req.params.clientId);
+  if (!client) {
+    res.status(404).json({ error: "Unknown client" });
+    return;
+  }
+  res.json(getDistributionStats(client));
+});
+
+// Body: { percentage: 0-100 } — slice of NEW leads the AI handles
+app.post("/distribution/:clientId", (req, res) => {
+  const percentage = Number(req.body?.percentage);
+  if (!Number.isFinite(percentage)) {
+    res.status(400).json({ error: "percentage (0-100) required" });
+    return;
+  }
+  res.json({ percentage: setAiPercentage(req.params.clientId, percentage) });
+});
+
+// ── Lead tags ──
+
+app.get("/tags/:clientId", (req, res) => {
+  const tag = typeof req.query.tag === "string" ? req.query.tag : undefined;
+  res.json({ conversations: listByTag(req.params.clientId, tag) });
+});
+
+// Body: { add?: string[], remove?: string[] }
+app.post("/tags/:clientId/:subscriberId", (req, res) => {
+  const { clientId, subscriberId } = req.params;
+  const add: string[] = Array.isArray(req.body?.add) ? req.body.add : [];
+  const remove: string[] = Array.isArray(req.body?.remove) ? req.body.remove : [];
+  if (add.length) addTags(clientId, subscriberId, add);
+  if (remove.length) removeTags(clientId, subscriberId, remove);
+  res.json(getConvoMeta(clientId, subscriberId));
+});
+
+app.get("/tag-rules/:clientId", (req, res) => {
+  const client = loadClient(req.params.clientId);
+  if (!client) {
+    res.status(404).json({ error: "Unknown client" });
+    return;
+  }
+  res.json(getTagRules(client));
+});
+
+// Body: { aiHandles?: string[], humanHandles?: string[] }
+app.post("/tag-rules/:clientId", (req, res) => {
+  res.json(setTagRules(req.params.clientId, req.body || {}));
 });
 
 // ── Research endpoints ──

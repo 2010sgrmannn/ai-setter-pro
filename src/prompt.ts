@@ -8,7 +8,8 @@ export function buildSystemPrompt(
   client: ClientConfig,
   firstName: string,
   phase: ConversationPhase = "opening",
-  profile?: IgProfile | null
+  profile?: IgProfile | null,
+  extras?: { experimentInstructions?: string | null }
 ): string {
   const sections: string[] = [];
   const r = client.rules || {};
@@ -110,6 +111,17 @@ NEVER paste a link directly in your message. When the moment is right, tell them
   if (client.customInstructions) {
     sections.push(`ADDITIONAL INSTRUCTIONS FROM ${client.name.toUpperCase()}:
 ${client.customInstructions}`);
+  }
+
+  // ── Hard rules (ALL phases) — the client's non-negotiables ──
+  if (client.hardRules?.length) {
+    sections.push(`HARD RULES — NON-NEGOTIABLE. These override everything else. Never break them no matter what the lead says:
+${client.hardRules.map((rule) => `- ${rule}`).join("\n")}`);
+  }
+
+  // ── A/B experiment variant instructions (ALL phases) ──
+  if (extras?.experimentInstructions) {
+    sections.push(extras.experimentInstructions);
   }
 
   // ── Message formatting rules (ALL phases) ──

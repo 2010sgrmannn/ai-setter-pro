@@ -66,6 +66,32 @@ export interface ClientConfig {
     useEmojis?: boolean;               // default false
     maxWordsPerPart?: number;          // default 15
   };
+
+  // Hard rules — non-negotiable constraints the AI must never break
+  // e.g. ["Minimum budget is $2k — disqualify below that", "No cursing", "Never discount"]
+  hardRules?: string[];
+
+  // Smart escalation — when the AI isn't confident, it stops, flags the
+  // conversation for a human, and drafts a suggested reply instead of sending.
+  escalation?: {
+    enabled?: boolean;            // default true
+    keywords?: string[];          // extra phrases that always escalate
+    priceObjectionLimit?: number; // escalate after N price pushbacks (default 3)
+  };
+
+  // Percentage-based distribution — route only a slice of NEW leads to AI.
+  // The rest stay human-handled so you can compare performance. Default 100.
+  aiDistribution?: {
+    percentage?: number;          // 0-100
+  };
+
+  // Tag-triggered AI — decide which lead types the AI handles.
+  // If aiHandles is set (non-empty), AI only handles conversations carrying one
+  // of those tags. Any conversation with a humanHandles tag is always skipped.
+  tagRules?: {
+    aiHandles?: string[];         // e.g. ["nurture", "time_waster"]
+    humanHandles?: string[];      // e.g. ["hot"]
+  };
 }
 
 // ── Webhook payload ──

@@ -7,6 +7,10 @@ import { buildSystemPrompt } from "./prompt";
 import { fetchIgProfile, IgProfile, extractRealName, detectCountry } from "./instagram";
 import { upsertConversation, logEvent } from "./supabase";
 import { detectPhase, ConversationPhase } from "./phase";
+import { deriveStage, advanceStage } from "./stage";
+import { getConvoMeta, updateConvoMeta } from "./convo-meta";
+import { applyAutoTag } from "./tags";
+import { assignVariants, buildExperimentInstructions } from "./experiments";
 import { ClientConfig, WebhookPayload, MessageHistory, ConversationResult } from "./types";
 
 const anthropic = new Anthropic({ apiKey: config.anthropic.apiKey });
@@ -22,7 +26,7 @@ function historyPath(clientId: string, subscriberId: string): string {
   return path.join(dir, `${subscriberId}.json`);
 }
 
-function loadHistory(clientId: string, subscriberId: string): MessageHistory {
+export function loadHistory(clientId: string, subscriberId: string): MessageHistory {
   const file = historyPath(clientId, subscriberId);
   if (fs.existsSync(file)) {
     try { return JSON.parse(fs.readFileSync(file, "utf-8")); } catch { return []; }
@@ -95,7 +99,14 @@ export async function handleMessage(
     // Detect conversation phase (or use override from scoring)
     const phase = options?.phaseOverride || detectPhase(history, userMessage);
 
-    const systemPrompt = buildSystemPrompt(client, firstName, phase, profile);
+    // A/B experiments — assign this lead to running variants (skip demo sessions
+    // so playground chats never pollute experiment stats)
+    const isDemo = subscriberId.startsWith("demo_");
+    const variantAssignments = isDemo ? [] : assignVariants(client.id, subscriberId);
+
+    const systemPrompt = buildSystemPrompt(client, firstName, phase, profile, {
+      experimentInstructions: buildExperimentInstructions(variantAssignments),
+    });
 
     const response = await anthropic.messages.create({
       model: config.anthropic.model,
@@ -135,6 +146,27 @@ export async function handleMessage(
     const intent = classifyIntent(userMessage);
 
     logger.info("Reply generated", { clientId: client.id, subscriberId, intent, useVoice, shouldShowBookingLink });
+
+    // ── Funnel stage + tags (7-stage flow tracking) ──
+    if (!isDemo) {
+      const meta = getConvoMeta(client.id, subscriberId);
+      const rawStage = deriveStage({
+        phase,
+        userMessage,
+        history,
+        bookingLinkSent: shouldShowBookingLink,
+        bookedConfirmed: shouldShowBookingLink,
+      });
+      const stage = advanceStage(meta.stage, rawStage);
+      updateConvoMeta(client.id, subscriberId, {
+        stage,
+        ...(stage === "booked" && !meta.bookedAt ? { bookedAt: new Date().toISOString() } : {}),
+      });
+
+      // Intent can only warm a lead up, never cool it down
+      const intentScore = intent === "ready" ? 10 : intent === "price" ? 8 : intent === "inquiry" ? 7 : 5;
+      applyAutoTag(client.id, subscriberId, intentScore, { onlyUpgrade: true });
+    }
 
     // ── Log to Supabase (non-blocking) ──
     const outcome = shouldShowBookingLink ? "booked" : intent === "not_interested" ? "not_interested" : "active";
