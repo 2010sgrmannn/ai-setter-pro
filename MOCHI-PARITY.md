@@ -1,6 +1,20 @@
 # Mochi Feature Parity
 
-AI Setter Pro now covers every core capability Mochi (themochi.app) advertises. This doc maps each Mochi feature to how it works here and which endpoints drive it. Everything works without Supabase (file-backed under `data/`); when Supabase is configured, state is mirrored there so the dashboard can read it.
+AI Setter Pro now covers every core capability Mochi (themochi.app) advertises — **including the dashboard**.
+
+## Dashboard
+
+Live at `{BASE_URL}/dashboard` (served by the backend itself, no separate deploy). Pages:
+
+- **Overview** — lead stats, booking rate, 7-stage funnel, AI-vs-human comparison, latest activity, away banner
+- **Inbox** — live conversation list (filters: needs human / hot / nurture / time_waster / booked), full thread view, one-click **Takeover** / **Handover to AI**, escalation panel with suggested replies, tag editor
+- **Escalations** — the "AI confidence low" queue with copy/regenerate/resolve actions
+- **A/B testing** — create experiments, per-variant booking rates, stop
+- **Controls** — distribution slider (X% of new leads to AI), tag routing rules, away mode with return debrief
+- **Playbook** — the AI's DNA: voice profile, hard rules, qualification, objections, offers, links
+- **Research** — autoresearcher report + run trigger
+
+Optional auth: set `DASHBOARD_KEY` env var on Railway — the admin API then requires the `x-dashboard-key` header and the dashboard prompts for the key once (stored in localStorage). Without the env var everything stays open (as before). This doc maps each Mochi feature to how it works here and which endpoints drive it. Everything works without Supabase (file-backed under `data/`); when Supabase is configured, state is mirrored there so the dashboard can read it.
 
 ---
 

@@ -29,6 +29,49 @@ app.use(express.json());
 // Serve generated audio files
 app.use("/audio", express.static(path.resolve(__dirname, "..", "audio")));
 
+// ── Dashboard ──
+app.use("/dashboard", express.static(path.resolve(__dirname, "..", "public", "dashboard")));
+
+// Optional shared-secret gate for admin/dashboard APIs.
+// Off by default (backwards compatible). Set DASHBOARD_KEY on Railway to arm it;
+// the dashboard UI asks for the key once and stores it locally.
+const DASHBOARD_KEY = process.env.DASHBOARD_KEY || "";
+function requireDashboardKey(req: express.Request, res: express.Response, next: express.NextFunction): void {
+  if (!DASHBOARD_KEY) { next(); return; }
+  const provided = req.header("x-dashboard-key") || (typeof req.query.key === "string" ? req.query.key : "");
+  if (provided === DASHBOARD_KEY) { next(); return; }
+  res.status(401).json({ error: "dashboard key required" });
+}
+app.use([
+  "/conversations", "/escalations", "/suggest", "/away", "/experiments",
+  "/distribution", "/tags", "/tag-rules", "/pause", "/resume", "/deploy-ai",
+  "/reset", "/reload", "/research", "/clients",
+], requireDashboardKey);
+
+// ── Client list + sanitized config (for the dashboard) ──
+
+function sanitizeClient(client: ReturnType<typeof loadClient> & {}) {
+  const { instagram, ...rest } = client;
+  return { ...rest, instagram: instagram ? { accountId: instagram.accountId, connected: !!instagram.accessToken } : undefined };
+}
+
+app.get("/clients", (_req, res) => {
+  const clients = listClients()
+    .map((id) => loadClient(id))
+    .filter((c): c is NonNullable<typeof c> => !!c)
+    .map((c) => ({ id: c.id, name: c.name, brand: c.brand, hasInstagram: !!c.instagram?.accessToken }));
+  res.json({ clients });
+});
+
+app.get("/clients/:clientId/config", (req, res) => {
+  const client = loadClient(req.params.clientId);
+  if (!client) {
+    res.status(404).json({ error: "Unknown client" });
+    return;
+  }
+  res.json(sanitizeClient(client));
+});
+
 // Health check
 app.get("/health", (_req, res) => {
   res.json({ status: "ok", clients: listClients(), timestamp: new Date().toISOString() });
