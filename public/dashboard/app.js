@@ -87,8 +87,29 @@ const isBooked = (c) => c.stage === "booked" || c.outcome === "booked" || !!c.bo
 function displayName(c) { return c.name || `lead ${String(c.id).slice(-5)}`; }
 function statusOf(c) {
   if (c.needsHuman) return { cls: "human", label: "needs human", chip: "red" };
-  if (c.aiPaused === true) return { cls: "paused", label: "AI paused", chip: "amber" };
-  return { cls: "ai", label: "AI active", chip: "green" };
+  if (c.aiPaused === true) return { cls: "paused", label: "you have it", chip: "amber" };
+  return { cls: "ai", label: "AI live", chip: "green" };
+}
+const GRADS = [
+  ["#f5c6d0", "#d0b0f0", "#7a4060"], ["#c6def5", "#b0d6f0", "#2a5674"],
+  ["#f5e6c6", "#f0d4b0", "#74542a"], ["#d2f5c6", "#b6f0b0", "#3a742a"],
+  ["#e0c6f5", "#cdb0f0", "#5a2a74"], ["#c6f5ee", "#b0f0e2", "#2a7468"],
+];
+function gradFor(id) {
+  let h = 0; for (const ch of String(id)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const [a, b, ink] = GRADS[h % GRADS.length];
+  return `background:linear-gradient(135deg,${a},${b});color:${ink}`;
+}
+const VOICE_RE = /^\[voice note\]\s*/;
+const WAVE_H = [8, 14, 10, 17, 7, 12, 16, 9, 13, 6, 11, 15];
+function voiceBubble(text) {
+  const secs = Math.max(4, Math.round(text.split(/\s+/).length / 2.4));
+  return `<div class="bubble voice-bubble" title="${esc(text)}">
+    <span class="play"><svg><use href="#i-play"/></svg></span>
+    <span class="wave">${WAVE_H.map((h) => `<span style="height:${h}px"></span>`).join("")}</span>
+    <span class="dur">0:${String(secs).padStart(2, "0")}</span>
+    <span class="amb-tag">cloned voice</span>
+  </div>`;
 }
 function clearTimers() { state.timers.forEach(clearInterval); state.timers = []; }
 function every(ms, fn) { fn(); state.timers.push(setInterval(fn, ms)); }
@@ -108,8 +129,13 @@ async function boot() {
     $("#conn-text").textContent = "offline";
   }
   const sel = $("#client-select");
+  const setAvatar = () => {
+    const c = state.clients.find((x) => x.id === state.clientId);
+    $("#me-avatar").textContent = ((c?.brand || c?.name || "S")[0] || "S").toUpperCase();
+  };
   sel.innerHTML = state.clients.map((c) => `<option value="${esc(c.id)}" ${c.id === state.clientId ? "selected" : ""}>${esc(c.brand || c.name || c.id)}</option>`).join("");
-  sel.onchange = () => { state.clientId = sel.value; localStorage.setItem("dash_client", sel.value); state.selected = null; refreshAway(); route(); };
+  setAvatar();
+  sel.onchange = () => { state.clientId = sel.value; localStorage.setItem("dash_client", sel.value); state.selected = null; setAvatar(); refreshAway(); route(); };
   $("#away-toggle").onclick = toggleAway;
   setInterval(async () => {
     try { await get("/health"); $("#conn-dot").className = "dot ok"; $("#conn-text").textContent = "live"; }
@@ -136,8 +162,8 @@ async function refreshAway() {
     const { away } = await get(`/away/${state.clientId}`);
     state.away = away;
     const t = $("#away-toggle");
-    t.classList.toggle("on", away);
-    t.querySelector("span").textContent = away ? "Away — AI covering" : "Away mode";
+    t.classList.toggle("away", away);
+    t.innerHTML = away ? "&#9789; Away mode" : "&#9679; AI live";
   } catch { /* ignore */ }
 }
 
@@ -168,10 +194,11 @@ const PAGE_TITLES = {
 };
 function route() {
   clearTimers();
-  const page = (location.hash.replace("#/", "") || "overview").split("?")[0];
-  state.page = pages[page] ? page : "overview";
+  const page = (location.hash.replace("#/", "") || "inbox").split("?")[0];
+  state.page = pages[page] ? page : "inbox";
   $$("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.page === state.page));
   $("#topbar-title").textContent = PAGE_TITLES[state.page] || "";
+  view.className = "view" + (state.page === "inbox" ? "" : " padded");
   view.innerHTML = "";
   pages[state.page]();
 }
@@ -234,7 +261,7 @@ async function renderOverview() {
           ${recent.length ? recent.map((c) => {
             const st = statusOf(c);
             return `<div class="convo-item" style="border-radius:9px" onclick="openConvo('${esc(c.id)}')">
-              <div class="avatar">${initials(displayName(c))}<span class="st ${st.cls}"></span></div>
+              <div class="avatar" style="${gradFor(c.id)}">${initials(displayName(c))}<span class="st ${st.cls}"></span></div>
               <div class="meta"><div class="top"><span class="name">${esc(displayName(c))}</span><span class="time">${ago(c.lastAt)}</span></div>
               <div class="chips">${c.stage ? `<span class="chip violet">${STAGE_LABEL[c.stage] || c.stage}</span>` : ""}${c.tags.slice(0, 2).map((t) => `<span class="chip ${TAG_COLOR[t] || "blue"}">${esc(t)}</span>`).join("")}</div></div>
             </div>`;
@@ -260,25 +287,50 @@ window.openConvo = (id) => { state.selected = id; location.hash = "#/inbox"; if 
 /* ══ INBOX ══ */
 pages.inbox = () => {
   view.innerHTML = `
+    <div class="kpis" id="kpis">
+      ${["Leads", "Calls booked", "Revenue won", "Needs human", "Link leak · 6h+"].map((l) => `<div class="kpi"><div class="k-label">${l}</div><div class="k-value" style="color:var(--faint)">—</div></div>`).join("")}
+    </div>
     <div class="inbox">
-      <div class="card convo-list">
+      <div class="convo-list">
         <div class="filters" id="filters"></div>
         <div class="convo-scroll" id="clist"></div>
       </div>
-      <div class="card thread" id="thread"><div class="empty" style="margin:auto"><b>Select a conversation</b>Live DMs appear on the left.</div></div>
+      <div class="thread" id="thread"><div class="empty" style="margin:auto"><b>Select a conversation</b>Live DMs appear on the left.</div></div>
+      <div class="lead-panel" id="lead-panel"></div>
     </div>`;
   renderFilters();
-  every(8000, renderList);
+  every(8000, () => { renderList(); renderKpis(); });
   every(5000, () => {
     if (!state.selected) return;
     // Don't clobber whatever the setter is typing
-    const typing = ["composer-text", "copilot-instr", "tag-input"].some((i) => {
+    const typing = ["composer-text", "copilot-instr", "tag-input", "note-input"].some((i) => {
       const n = document.getElementById(i);
       return n && (n.value || document.activeElement === n);
     });
     if (!typing && !state.lastSuggestions) renderThread(state.selected, true);
   });
 };
+
+async function renderKpis() {
+  const el = $("#kpis"); if (!el) return;
+  try {
+    const [links, escRes] = await Promise.all([
+      get(`/links/${state.clientId}`).catch(() => null),
+      get(`/escalations/${state.clientId}`).catch(() => ({ escalations: [] })),
+    ]);
+    const convos = state.convos;
+    const booked = convos.filter(isBooked).length;
+    const revenue = convos.reduce((s, c) => s + (c.dealValue || 0), 0);
+    const cells = [
+      { v: String(convos.length), c: "var(--ink)" },
+      { v: booked ? `${booked} &#8593;` : "0", c: "var(--green)" },
+      { v: `$${revenue.toLocaleString()}`, c: "var(--accent)" },
+      { v: String(escRes.escalations.length), c: escRes.escalations.length ? "var(--red)" : "var(--ink)" },
+      { v: String(links?.leaking?.length || 0), c: links?.leaking?.length ? "var(--amber)" : "var(--ink)" },
+    ];
+    $$(".kpi .k-value", el).forEach((n, i) => { n.innerHTML = cells[i].v; n.style.color = cells[i].c; });
+  } catch { /* keep placeholders */ }
+}
 
 function renderFilters() {
   const filters = [["attention", "Attention"], ["all", "All"], ["needs_human", "Needs human"], ["hot", "Hot"], ["nurture", "Nurture"], ["time_waster", "Time waster"], ["booked", "Booked"]];
@@ -300,16 +352,20 @@ async function renderList() {
   list = [...list].sort((a, b) => new Date(b.lastAt || 0) - new Date(a.lastAt || 0));
   el.innerHTML = list.length ? list.map((c) => {
     const st = statusOf(c);
-    return `<div class="convo-item ${state.selected === c.id ? "sel" : ""}" data-id="${esc(c.id)}">
-      <div class="avatar">${initials(displayName(c))}<span class="st ${st.cls}"></span></div>
+    const preview = c.summary || c.context || (c.stage ? `in ${STAGE_LABEL[c.stage] || c.stage}` : "new conversation");
+    return `<div class="convo-item ${state.selected === c.id ? "sel" : ""} ${c.tags.includes("time_waster") ? "dim" : ""}" data-id="${esc(c.id)}">
+      <div class="avatar" style="${gradFor(c.id)}">${initials(displayName(c))}<span class="st ${st.cls}"></span></div>
       <div class="meta">
         <div class="top"><span class="name">${esc(displayName(c))}</span><span class="time">${ago(c.lastAt)}</span></div>
+        <div class="preview">${esc(preview)}</div>
         <div class="chips">
-          ${c.needsHuman ? `<span class="chip red">needs you</span>` : ""}
-          ${c.stage ? `<span class="chip violet">${STAGE_LABEL[c.stage] || c.stage}</span>` : ""}
-          ${c.tags.filter((t) => TAG_COLOR[t]).map((t) => `<span class="chip ${TAG_COLOR[t]}">${esc(t)}</span>`).join("")}
+          ${c.needsHuman ? `<span class="chip red">NEEDS HUMAN</span>` : ""}
+          ${c.stage ? `<span class="chip ${c.stage === "booked" ? "green" : c.stage === "cta" || c.stage === "objection_handling" ? "amber" : "violet"}">${(STAGE_LABEL[c.stage] || c.stage).toUpperCase()}</span>` : ""}
+          ${c.tags.filter((t) => TAG_COLOR[t] && t !== "time_waster").map((t) => `<span class="chip ${TAG_COLOR[t]}">${esc(t).toUpperCase()}</span>`).join("")}
+          ${c.tags.includes("time_waster") ? `<span class="chip">TIME WASTER</span>` : ""}
         </div>
       </div>
+      ${c.needsHuman ? `<span class="unread"></span>` : ""}
     </div>`;
   }).join("") : `<div class="empty"><b>Nothing here</b>No conversations match this filter.</div>`;
   $$(".convo-item", el).forEach((item) => item.onclick = () => { state.selected = item.dataset.id; renderList(); renderThread(item.dataset.id); });
@@ -327,46 +383,43 @@ async function renderThread(id, silent = false) {
   const atBottom = msgsEl ? msgsEl.scrollHeight - msgsEl.scrollTop - msgsEl.clientHeight < 60 : true;
   const sugs = state.lastSuggestions?.id === id ? state.lastSuggestions.list : null;
 
+  const grad = gradFor(id);
+  const meInitial = $("#me-avatar").textContent || "S";
+  const stageChipCls = c.stage === "booked" ? "green" : c.stage === "cta" || c.stage === "objection_handling" ? "amber" : "violet";
+
   el.innerHTML = `
     <div class="thread-head">
-      <div class="avatar">${initials(displayName(c))}<span class="st ${st.cls}"></span></div>
-      <div style="min-width:0">
-        <div class="who">${esc(displayName(c))}</div>
-        <div class="chips" style="margin-top:3px">
-          <span class="chip ${st.chip}">${st.label}</span>
-          ${c.stage ? `<span class="chip violet">${STAGE_LABEL[c.stage] || c.stage}</span>` : ""}
-          ${c.context ? `<span class="chip pink">${esc(c.context)}</span>` : ""}
-          ${c.contact?.email ? `<span class="chip blue">${esc(c.contact.email)}</span>` : ""}
-          ${c.contact?.phone ? `<span class="chip blue">${esc(c.contact.phone)}</span>` : ""}
+      <div class="avatar" style="width:38px;height:38px;${grad}">${initials(displayName(c))}<span class="st ${st.cls}"></span></div>
+      <div style="min-width:0;flex:1">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="who">${esc(displayName(c))}</span>
+          ${c.stage ? `<span class="chip ${stageChipCls}">${(STAGE_LABEL[c.stage] || c.stage)} stage</span>` : ""}
+          ${c.tags.includes("hot") ? `<span class="chip red">HOT</span>` : ""}
           ${c.dealValue ? `<span class="chip green">$${c.dealValue.toLocaleString()} won</span>` : ""}
         </div>
+        <div class="sub">${esc(c.summary || c.context || `${st.label} · ${c.msgCount || (data.messages || []).length} messages`)}</div>
       </div>
       <div class="actions">
-        <button class="btn sm danger" id="btn-takeover" title="Pause the AI and take this conversation yourself">Takeover</button>
-        <button class="btn sm good" id="btn-deploy" title="Hand this conversation to the AI">Handover to AI</button>
+        <button class="btn sm" id="t-remind">Remind</button>
+        <button class="btn sm good" id="t-won">Mark won</button>
+        ${c.aiPaused === true || c.needsHuman
+          ? `<button class="btn sm primary" id="btn-deploy" title="Hand the conversation back to the AI">Handover to AI</button>`
+          : `<button class="btn sm primary" id="btn-takeover" title="Pause the AI and take this conversation yourself">Take over</button>`}
       </div>
     </div>
-    <div class="tools-row">
-      <button class="btn sm ghost" id="t-suggest"><svg><use href="#i-bolt"/></svg>Suggest replies</button>
-      <button class="btn sm ghost" id="t-summary"><svg><use href="#i-chat"/></svg>AI summary</button>
-      <button class="btn sm ghost" id="t-timeline"><svg><use href="#i-clock"/></svg>Timeline</button>
-      <button class="btn sm ghost" id="t-note">+ Note</button>
-      <button class="btn sm ghost" id="t-remind">Remind</button>
-      <button class="btn sm ghost" id="t-won">Mark won</button>
-    </div>
-    ${c.summary || c.insights ? `
-      <div class="insights">
-        ${c.insights ? `<div class="chips" style="margin-bottom:6px">
-          ${c.insights.painPoint && c.insights.painPoint !== "-" ? `<span class="chip red">pain: ${esc(c.insights.painPoint)}</span>` : ""}
-          ${c.insights.budget && c.insights.budget !== "-" ? `<span class="chip green">budget: ${esc(c.insights.budget)}</span>` : ""}
-          ${c.insights.goal && c.insights.goal !== "-" ? `<span class="chip violet">goal: ${esc(c.insights.goal)}</span>` : ""}
-          ${c.insights.objection && c.insights.objection !== "-" ? `<span class="chip amber">objection: ${esc(c.insights.objection)}</span>` : ""}
-        </div>` : ""}
-        ${c.summary ? `<div class="sum-text">${esc(c.summary)}</div>` : ""}
-      </div>` : ""}
-    <div id="timeline-panel"></div>
     <div class="msgs">
-      ${(data.messages || []).map((m) => `<div class="msg ${m.role === "user" ? "user" : "assistant"}">${m.manual ? `<span class="manual-tag">you replied manually</span>` : ""}${esc(m.content)}</div>`).join("") || `<div class="empty">No message history on this server yet.</div>`}
+      <div class="day-pill">${st.cls === "ai" ? "AI answering" : st.cls === "human" ? "Needs you" : "You have the conversation"}</div>
+      ${(data.messages || []).map((m) => {
+        const out = m.role !== "user";
+        const isVoice = VOICE_RE.test(m.content);
+        const body = isVoice
+          ? voiceBubble(m.content.replace(VOICE_RE, ""))
+          : `<div class="bubble">${m.manual ? `<span class="manual-tag">you replied manually</span>` : ""}${esc(m.content)}</div>`;
+        const av = out
+          ? `<div class="msg-av ai">${esc(meInitial)}</div>`
+          : `<div class="msg-av" style="${grad}">${initials(displayName(c))}</div>`;
+        return `<div class="msg-row ${out ? "out" : ""}">${av}${body}</div>`;
+      }).join("") || `<div class="empty">No message history on this server yet.</div>`}
     </div>
     ${c.needsHuman ? `
       <div class="esc-panel">
@@ -380,28 +433,32 @@ async function renderThread(id, silent = false) {
       </div>` : ""}
     <div id="copilot-panel">${sugs ? renderSuggestions(sugs) : ""}</div>
     <div class="composer">
+      <div class="copilot-row">
+        <span class="copilot-label">Copilot</span>
+        <button class="pill-btn" data-cop="handle the objection they just raised">Handle the objection</button>
+        <button class="pill-btn" data-cop="drop relevant social proof naturally">Drop social proof</button>
+        <button class="pill-btn filled" data-cop="push toward booking the call">Push for the call &#8594;</button>
+        <input type="text" id="copilot-instr" placeholder="or steer it yourself + Enter" style="flex:1;min-width:150px;padding:6px 13px;border-radius:20px;font-size:12px" />
+      </div>
       <div class="composer-row">
-        <button class="btn sm ghost" id="voice-toggle" title="Send as a voice note in your cloned voice"><svg><use href="#i-mic"/></svg></button>
-        <select class="input" id="ambience-sel" style="display:none;width:110px;flex:none">
-          <option value="none">no ambience</option><option value="cafe">café</option><option value="gym">gym</option><option value="car">car</option><option value="street">street</option>
+        <button class="icon-btn mic" id="voice-toggle" title="Send as a voice note in your cloned voice"><svg><use href="#i-mic"/></svg></button>
+        <select class="input" id="ambience-sel" style="display:none;width:118px;flex:none;border-radius:12px">
+          <option value="none">no ambience</option><option value="cafe">caf&eacute;</option><option value="gym">gym</option><option value="car">car</option><option value="street">street</option>
         </select>
-        <input type="text" id="composer-text" placeholder="Type a message — sends as you, pauses the AI" />
-        <button class="btn primary sm" id="composer-send"><svg><use href="#i-send"/></svg>Send</button>
+        <input type="text" id="composer-text" placeholder="Type a reply — sending pauses the AI on this thread…" />
+        <button class="icon-btn send" id="composer-send" title="Send"><svg><use href="#i-send"/></svg></button>
       </div>
-      <div class="composer-row" style="margin-top:7px">
-        <input type="text" id="copilot-instr" placeholder="Ask the copilot: 'handle the price objection'... then Suggest replies" />
-      </div>
-    </div>
-    <div class="tag-editor">
-      ${c.tags.map((t) => `<span class="chip ${TAG_COLOR[t] || "blue"}">${esc(t)}<button data-rm="${esc(t)}">×</button></span>`).join("")}
-      <input type="text" id="tag-input" placeholder="+ add tag" />
+      <div class="composer-hint" id="composer-hint">the mic sends your typed message as a voice note in your cloned voice</div>
     </div>`;
 
+  renderLeadPanel(c);
   const newMsgs = $(".msgs", el);
   if (atBottom || !silent) newMsgs.scrollTop = newMsgs.scrollHeight;
 
-  $("#btn-takeover").onclick = async () => { await post(`/pause/${state.clientId}/${id}`); toast("You have the conversation — AI paused"); renderThread(id); renderList(); };
-  $("#btn-deploy").onclick = async () => { const r = await post(`/deploy-ai/${state.clientId}/${id}`); toast(r.message || "AI deployed"); renderThread(id); renderList(); };
+  const takeover = $("#btn-takeover");
+  if (takeover) takeover.onclick = async () => { await post(`/pause/${state.clientId}/${id}`); toast("You have the conversation — AI paused"); renderThread(id); renderList(); };
+  const deploy = $("#btn-deploy");
+  if (deploy) deploy.onclick = async () => { const r = await post(`/deploy-ai/${state.clientId}/${id}`); toast(r.message || "AI deployed"); renderThread(id); renderList(); };
 
   const resolveBtn = $("#btn-resolve");
   if (resolveBtn) resolveBtn.onclick = async () => { await post(`/escalations/${state.clientId}/${id}/resolve`, { resumeAI: true }); toast("Escalation resolved — AI resumed"); renderThread(id); renderList(); refreshBadges(); };
@@ -414,9 +471,10 @@ async function renderThread(id, silent = false) {
   let voiceMode = false;
   $("#voice-toggle").onclick = () => {
     voiceMode = !voiceMode;
-    $("#voice-toggle").classList.toggle("primary", voiceMode);
+    $("#voice-toggle").classList.toggle("on", voiceMode);
     $("#ambience-sel").style.display = voiceMode ? "" : "none";
-    $("#composer-text").placeholder = voiceMode ? "Type it — the lead hears it in your voice" : "Type a message — sends as you, pauses the AI";
+    $("#composer-text").placeholder = voiceMode ? "Type it — the lead hears it in your cloned voice…" : "Type a reply — sending pauses the AI on this thread…";
+    $("#composer-hint").textContent = voiceMode ? "voice mode on — pick an ambience so it sounds like the real world, not a studio" : "the mic sends your typed message as a voice note in your cloned voice";
   };
   const doSend = async () => {
     const text = $("#composer-text").value.trim();
@@ -437,37 +495,20 @@ async function renderThread(id, silent = false) {
   $("#composer-send").onclick = doSend;
   $("#composer-text").onkeydown = (e) => { if (e.key === "Enter") doSend(); };
 
-  // ── Copilot ──
-  $("#t-suggest").onclick = async () => {
-    const b = $("#t-suggest"); b.disabled = true;
+  // ── Copilot: preset pills or free steering ──
+  const draft = async (instruction) => {
     try {
-      const { suggestions } = await post(`/suggestions/${state.clientId}/${id}`, { instruction: $("#copilot-instr").value.trim() || undefined });
+      const { suggestions } = await post(`/suggestions/${state.clientId}/${id}`, { instruction: instruction || undefined });
       state.lastSuggestions = { id, list: suggestions };
       $("#copilot-panel").innerHTML = renderSuggestions(suggestions);
       bindSuggestions(id);
+      $("#copilot-panel").scrollIntoView({ block: "nearest", behavior: "smooth" });
     } catch { toast("Couldn't draft suggestions", false); }
-    b.disabled = false;
   };
+  $$(".pill-btn", el).forEach((p) => p.onclick = () => { p.disabled = true; draft(p.dataset.cop).finally(() => { p.disabled = false; }); });
+  $("#copilot-instr").onkeydown = (e) => { if (e.key === "Enter" && e.target.value.trim()) draft(e.target.value.trim()); };
   if (sugs) bindSuggestions(id);
 
-  $("#t-summary").onclick = async () => {
-    const b = $("#t-summary"); b.disabled = true;
-    try { await post(`/summary/${state.clientId}/${id}`); toast("Summary updated"); renderThread(id); }
-    catch { toast("Summary failed", false); b.disabled = false; }
-  };
-  $("#t-timeline").onclick = async () => {
-    const panel = $("#timeline-panel");
-    if (panel.innerHTML) { panel.innerHTML = ""; return; }
-    try {
-      const { events } = await get(`/timeline/${state.clientId}/${id}`);
-      panel.innerHTML = `<div class="timeline">${events.length ? events.map((e) => `
-        <div class="tl-row"><span class="tl-dot ${e.type}"></span><span class="tl-label">${esc(e.label)}</span><span class="tl-time">${new Date(e.at).toLocaleString()}</span></div>`).join("") : `<div class="empty" style="padding:14px">No events yet.</div>`}</div>`;
-    } catch { toast("Timeline failed", false); }
-  };
-  $("#t-note").onclick = async () => {
-    const text = prompt("Note for this lead:");
-    if (text?.trim()) { await post(`/notes/${state.clientId}/${id}`, { text }); toast("Note saved"); renderThread(id); }
-  };
   $("#t-remind").onclick = async () => {
     const days = Number(prompt("Follow up with this lead in how many days?", "2"));
     if (!days) return;
@@ -482,7 +523,92 @@ async function renderThread(id, silent = false) {
     toast(`$${dealValue.toLocaleString()} marked won`);
     renderThread(id); renderList();
   };
+}
 
+/* ── Lead panel: stage timeline, AI summary, tracked link, notes, tags ── */
+async function renderLeadPanel(c) {
+  const el = $("#lead-panel"); if (!el) return;
+  const id = c.id;
+  const currentIdx = STAGES.indexOf(c.stage);
+
+  let linkCard = `<div class="lp-text" style="color:var(--faint)">No tracked links sent yet.</div>`;
+  try {
+    const { links } = await get(`/links/${state.clientId}`);
+    const last = links.find((l) => l.subscriberId === id);
+    if (last) {
+      linkCard = last.clickedAt
+        ? `<div class="link-card clicked"><svg style="color:var(--green-text)"><use href="#i-link"/></svg><div><div class="lc-t">${esc(last.label)} clicked</div><div class="lc-s">${ago(last.clickedAt)} ago · ${last.clicks} click${last.clicks === 1 ? "" : "s"}</div></div></div>`
+        : `<div class="link-card waiting"><svg style="color:var(--amber)"><use href="#i-link"/></svg><div><div class="lc-t">${esc(last.label)} not clicked yet</div><div class="lc-s">sent ${ago(last.createdAt)} ago${last.nudgedAt ? " · nudged" : ""}</div></div></div>`;
+    }
+  } catch { /* panel still renders */ }
+
+  const ins = c.insights;
+  el.innerHTML = `
+    <div class="lp-section">
+      <div class="lp-title">Stage</div>
+      ${STAGES.map((s, i) => {
+        const stateCls = currentIdx === -1 ? "todo" : i < currentIdx ? "done" : i === currentIdx ? "now" : "todo";
+        return `${i > 0 ? `<div class="stage-link ${i <= currentIdx ? "done" : ""}"></div>` : ""}
+        <div class="stage-row">
+          <span class="stage-dot ${stateCls}"></span>
+          <span class="stage-name ${stateCls}">${STAGE_LABEL[s]}</span>
+          ${stateCls === "now" ? `<span class="now-pill">NOW</span>` : ""}
+        </div>`;
+      }).join("")}
+    </div>
+    <div class="lp-section">
+      <div class="lp-title">AI summary<button class="btn sm ghost" id="lp-summarize"><svg><use href="#i-refresh"/></svg></button></div>
+      ${ins ? `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:10px">
+        ${ins.painPoint && ins.painPoint !== "-" ? `<span class="chip red">Pain · ${esc(ins.painPoint)}</span>` : ""}
+        ${ins.budget && ins.budget !== "-" ? `<span class="chip blue">Budget · ${esc(ins.budget)}</span>` : ""}
+        ${ins.goal && ins.goal !== "-" ? `<span class="chip green">Goal · ${esc(ins.goal)}</span>` : ""}
+        ${ins.objection && ins.objection !== "-" ? `<span class="chip amber">Objection · ${esc(ins.objection)}</span>` : ""}
+      </div>` : ""}
+      <div class="lp-text">${esc(c.summary || "No summary yet — hit refresh and the AI reads the whole thread for you.")}</div>
+      ${c.contact?.email || c.contact?.phone ? `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:10px">
+        ${c.contact.email ? `<span class="chip violet">${esc(c.contact.email)}</span>` : ""}
+        ${c.contact.phone ? `<span class="chip violet">${esc(c.contact.phone)}</span>` : ""}
+      </div>` : ""}
+    </div>
+    <div class="lp-section">
+      <div class="lp-title">Tracked link</div>
+      ${linkCard}
+    </div>
+    <div class="lp-section">
+      <div class="lp-title">Notes</div>
+      ${(c.notes || []).slice(-3).reverse().map((n) => `<div class="note-card">${esc(n.text)}</div>`).join("")}
+      <input type="text" id="note-input" placeholder="+ add a note for this lead" />
+    </div>
+    <div class="lp-section">
+      <div class="lp-title">Tags</div>
+      <div class="tag-editor">
+        ${c.tags.map((t) => `<span class="chip ${TAG_COLOR[t] || "violet"}">${esc(t)}<button data-rm="${esc(t)}">×</button></span>`).join("")}
+        <input type="text" id="tag-input" placeholder="+ tag" />
+      </div>
+    </div>
+    <div class="lp-section">
+      <div class="lp-title">History<button class="btn sm ghost" id="lp-history">show</button></div>
+      <div id="lp-timeline"></div>
+    </div>`;
+
+  $("#lp-summarize").onclick = async () => {
+    const b = $("#lp-summarize"); b.disabled = true;
+    try { await post(`/summary/${state.clientId}/${id}`); toast("Summary updated"); renderThread(id); }
+    catch { toast("Summary failed", false); b.disabled = false; }
+  };
+  $("#lp-history").onclick = async () => {
+    const panel = $("#lp-timeline");
+    if (panel.innerHTML) { panel.innerHTML = ""; $("#lp-history").textContent = "show"; return; }
+    try {
+      const { events } = await get(`/timeline/${state.clientId}/${id}`);
+      panel.innerHTML = `<div class="timeline">${events.length ? events.map((e) => `
+        <div class="tl-row"><span class="tl-dot ${e.type}"></span><span class="tl-label">${esc(e.label)}</span><span class="tl-time">${new Date(e.at).toLocaleDateString()} ${new Date(e.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span></div>`).join("") : `<div class="empty" style="padding:10px">No events yet.</div>`}</div>`;
+      $("#lp-history").textContent = "hide";
+    } catch { toast("Timeline failed", false); }
+  };
+  $("#note-input").onkeydown = async (e) => {
+    if (e.key === "Enter" && e.target.value.trim()) { await post(`/notes/${state.clientId}/${id}`, { text: e.target.value.trim() }); toast("Note saved"); renderThread(id); }
+  };
   $$("[data-rm]", el).forEach((b) => b.onclick = async () => { await post(`/tags/${state.clientId}/${id}`, { remove: [b.dataset.rm] }); renderThread(id); renderList(); });
   $("#tag-input").onkeydown = async (e) => {
     if (e.key === "Enter" && e.target.value.trim()) { await post(`/tags/${state.clientId}/${id}`, { add: [e.target.value.trim()] }); e.target.value = ""; renderThread(id); renderList(); }
@@ -529,7 +655,7 @@ async function renderEscalations() {
       const c = norm(raw);
       return `<div class="card esc-card">
         <div class="head">
-          <div class="avatar">${initials(displayName(c))}<span class="st human"></span></div>
+          <div class="avatar" style="${gradFor(c.id)}">${initials(displayName(c))}<span class="st human"></span></div>
           <div><b>${esc(displayName(c))}</b><div class="reason">${esc(c.escalationReason || "AI confidence low")}</div></div>
           <span class="time" style="margin-left:auto;color:var(--text-3);font-family:var(--mono);font-size:12px">${ago(raw.escalatedAt)} ago</span>
         </div>
