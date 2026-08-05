@@ -113,6 +113,16 @@ NEVER paste a link directly in your message. When the moment is right, tell them
 ${client.customInstructions}`);
   }
 
+  // ── Creator voice profile (ALL phases) — extracted from their real DMs ──
+  const voiceProfile = loadVoiceProfile(client.id);
+  if (voiceProfile) {
+    sections.push(`SIGNATURE STYLE — this is how ${client.name} ACTUALLY types. Match it:
+${voiceProfile.notes ? `- Voice: ${voiceProfile.notes}` : ""}
+${voiceProfile.phrases?.length ? `- Phrases they really use (work them in naturally, don't force them): ${voiceProfile.phrases.slice(0, 8).join(" | ")}` : ""}
+${voiceProfile.slang?.length ? `- Their slang: ${voiceProfile.slang.slice(0, 8).join(", ")}` : ""}
+${voiceProfile.emojiStyle && voiceProfile.emojiStyle !== "none" ? `- Emoji style: ${voiceProfile.emojiStyle}` : ""}`);
+  }
+
   // ── Hard rules (ALL phases) — the client's non-negotiables ──
   if (client.hardRules?.length) {
     sections.push(`HARD RULES — NON-NEGOTIABLE. These override everything else. Never break them no matter what the lead says:
@@ -176,6 +186,14 @@ ${tips.map((t) => `- ${t}`).join("\n")}`);
   }
 
   return sections.join("\n\n---\n\n");
+}
+
+// ── Load extracted creator voice profile (see src/copilot.ts) ──
+
+function loadVoiceProfile(clientId: string): { phrases?: string[]; slang?: string[]; emojiStyle?: string; notes?: string } | null {
+  const file = path.resolve(__dirname, "..", "data", "settings", clientId.replace(/[^a-zA-Z0-9_.-]/g, "_"), "voice-profile.json");
+  if (!fs.existsSync(file)) return null;
+  try { return JSON.parse(fs.readFileSync(file, "utf-8")); } catch { return null; }
 }
 
 // ── Load research learnings ──

@@ -14,7 +14,26 @@ Live at `{BASE_URL}/dashboard` (served by the backend itself, no separate deploy
 - **Playbook** — the AI's DNA: voice profile, hard rules, qualification, objections, offers, links
 - **Research** — autoresearcher report + run trigger
 
-Optional auth: set `DASHBOARD_KEY` env var on Railway — the admin API then requires the `x-dashboard-key` header and the dashboard prompts for the key once (stored in localStorage). Without the env var everything stays open (as before). This doc maps each Mochi feature to how it works here and which endpoints drive it. Everything works without Supabase (file-backed under `data/`); when Supabase is configured, state is mirrored there so the dashboard can read it.
+Optional auth: set `DASHBOARD_KEY` env var on Railway — the admin API then requires the `x-dashboard-key` header and the dashboard prompts for the key once (stored in localStorage). Without the env var everything stays open (as before).
+
+## Personalisation suite (Mochi round 2)
+
+- **Typed → voice note** — compose text in any thread (or the Voice page), the lead receives it as a voice note in the creator's cloned voice. Optional background ambience (café / gym / car / street) generated once via ElevenLabs sound-generation and mixed under the voice with ffmpeg. `POST /voice/:c/preview`, `POST /voice/:c/:s/send`.
+- **Manual sending** — type in the dashboard composer, lands in their IG DMs as the creator; sending pauses the AI on that thread. Supports image URLs. `POST /send/:c/:s`.
+- **AI copilot** — three contextual reply suggestions per thread, steerable with a prompt ("handle the price objection"), one click to send. `POST /suggestions/:c/:s`.
+- **Structured AI summaries** — pain point / budget / goal / objection chips + 2-sentence summary per lead. `POST /summary/:c/:s` (mirrored to Supabase `ai_summary` after `supabase-revenue-migration.sql`).
+- **Creator voice profile** — analyzes real DMs (pasted or pulled from Supabase manual replies), extracts signature phrases/slang/emoji style, injects into every AI reply. `POST /voice-profile/:c/analyze`.
+- **Tracked links** — every booking link auto-wraps in `{BASE_URL}/l/:id`; clicks recorded; unclicked links 6h+ = "the invisible leak", auto-nudged when follow-ups are on. `GET /links/:c`.
+- **Follow-up engine (re-enabled)** — per-client opt-in from the dashboard; 24/48/72h ghosted sequence + manual send-now + custom reminders ("follow up in N days"). `GET /follow-ups/:c`, `POST .../auto`, `POST .../send`, `POST .../schedule`.
+- **Comment triggers** — keyword commented on a post/reel → instant private-reply DM (requires `comments` webhook field in the Meta app). Configured on the Automations page. `GET/POST /comment-triggers/:c`.
+- **Story context** — story replies tagged "replied to your story"; comment-trigger leads tagged with the keyword that brought them in.
+- **Contact capture** — emails/phones in messages pinned to the lead automatically.
+- **Lead timeline** — every event (links, clicks, bookings, escalations, follow-ups, notes, revenue) in one scroll. `GET /timeline/:c/:s`.
+- **Revenue tracking** — mark deals won with value + cash collected; overview shows totals. `POST /revenue/:c/:s`.
+- **Playground** — chat with your own bot using the real playbook before leads do.
+- **DM budget** — live 200/hr rate-limit meter on the overview.
+
+Run `supabase-revenue-migration.sql` for the `ai_summary` / `deal_value` / `cash_collected` columns (everything degrades gracefully without it). This doc maps each Mochi feature to how it works here and which endpoints drive it. Everything works without Supabase (file-backed under `data/`); when Supabase is configured, state is mirrored there so the dashboard can read it.
 
 ---
 

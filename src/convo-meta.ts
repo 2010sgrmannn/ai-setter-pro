@@ -22,6 +22,21 @@ export interface ConvoMeta {
   // A/B testing: experimentId → variantId
   experiments: Record<string, string>;
   bookedAt?: string;
+  // AI conversation summary (copilot)
+  summary?: string;
+  summaryAt?: string;
+  insights?: { painPoint: string; budget: string; goal: string; objection: string };
+  // Revenue tracking — set from the dashboard when a deal closes
+  dealValue?: number;
+  cashCollected?: number;
+  // Auto-captured contact info (email/phone spotted in messages)
+  contact?: { email?: string; phone?: string };
+  // What triggered the DM ("replied to your story", "commented X on your post")
+  context?: string;
+  // Per-lead notes written from the dashboard
+  notes?: Array<{ text: string; at: string }>;
+  // Tracked links
+  lastLinkClickedAt?: string;
   updatedAt?: string;
 }
 
@@ -67,6 +82,18 @@ async function mirrorToSupabase(meta: ConvoMeta): Promise<void> {
   } catch (err: any) {
     logger.warn("Convo meta mirror failed", { error: err.message });
   }
+  // Newer columns mirrored separately so a missing migration can't break the core mirror
+  try {
+    await supabase
+      .from("conversations")
+      .update({
+        ai_summary: meta.summary || null,
+        deal_value: meta.dealValue ?? null,
+        cash_collected: meta.cashCollected ?? null,
+      })
+      .eq("client_id", meta.clientId)
+      .eq("subscriber_id", meta.subscriberId);
+  } catch { /* run supabase-revenue-migration.sql to enable */ }
 }
 
 // ── Tag helpers ──

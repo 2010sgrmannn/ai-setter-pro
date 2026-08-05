@@ -112,6 +112,35 @@ export async function sendInstagramText(
   }
 }
 
+// ── Private reply to a comment (comment → DM automation) ──
+
+export async function sendPrivateReply(
+  accountId: string,
+  accessToken: string,
+  commentId: string,
+  text: string
+): Promise<void> {
+  try {
+    await axios.post(
+      `${GRAPH_API}/${accountId}/messages`,
+      {
+        recipient: { comment_id: commentId },
+        message: { text },
+      },
+      {
+        params: { access_token: accessToken },
+        timeout: 15000,
+      }
+    );
+  } catch (error: any) {
+    logger.error("Instagram private reply failed", {
+      status: error.response?.status,
+      data: error.response?.data,
+    });
+    throw error;
+  }
+}
+
 // ── Send audio/voice note ──
 
 export async function sendInstagramAudio(

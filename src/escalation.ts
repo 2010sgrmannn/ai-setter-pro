@@ -135,10 +135,13 @@ export function listEscalations(clientId: string): ConvoMeta[] {
   return listConvoMeta(clientId).filter((m) => m.needsHuman);
 }
 
-// Generate a fresh suggested reply on demand (dashboard "Use suggestion" flow)
+// Generate a fresh suggested reply on demand (dashboard copilot).
+// `instruction` lets the setter steer the draft ("handle the price objection",
+// "be more direct") — Mochi's "prompt a new suggestion" flow.
 export async function generateSuggestedReply(
   client: ClientConfig,
-  history: MessageHistory
+  history: MessageHistory,
+  instruction?: string
 ): Promise<string> {
   const recent = history.slice(-10).map((m) => `${m.role === "user" ? "Lead" : "Setter"}: ${m.content}`).join("\n");
   const response = await anthropic.messages.create({
@@ -147,7 +150,10 @@ export async function generateSuggestedReply(
     thinking: { type: "disabled" },
     system: `You are an expert sales setter coach for ${client.name} (${client.brand}). Personality: ${client.personality}
 Draft ONE reply the human setter could send next to move this lead forward. Match the personality. Casual DM style. No commas. Lowercase. Max 2 short sentences. Reply with the message text only.`,
-    messages: [{ role: "user", content: `Conversation so far:\n${recent}\n\nWhat should the setter say next?` }],
+    messages: [{
+      role: "user",
+      content: `Conversation so far:\n${recent}\n\n${instruction ? `The setter wants the reply to do this: ${instruction}\n\n` : ""}What should the setter say next?`,
+    }],
   });
   return response.content[0].type === "text" ? response.content[0].text.trim() : "";
 }

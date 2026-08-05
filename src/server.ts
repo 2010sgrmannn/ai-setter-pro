@@ -10,6 +10,12 @@ import { getAssignment, setAiPercentage, getDistributionStats } from "./distribu
 import { createExperiment, stopExperiment, getExperimentStats } from "./experiments";
 import { assessEscalation, escalateConversation, resolveEscalation, listEscalations, generateSuggestedReply } from "./escalation";
 import { isAway, startAway, endAway, getAwaySession, recordAwayActivity } from "./away";
+import { generateVoiceNote, sendVoiceNote, AMBIENCE_PRESETS } from "./voice-note";
+import { createTrackedLink, recordClick, getLinksBoard, getNudgeCandidates, markNudged } from "./links";
+import { summarizeConversation, suggestReplies, analyzeVoiceProfile, getVoiceProfile, extractContactInfo } from "./copilot";
+import { getFollowUpBoard, sendFollowUpNow, setAutoFollowUp, isAutoFollowUpEnabled, scheduleCustomFollowUp } from "./follow-up";
+import { sendInstagramImage, sendPrivateReply } from "./instagram";
+import { readJson, writeJson } from "./store";
 import { generateSpeech, cleanupAudio } from "./elevenlabs";
 import { sendInstagramText, sendInstagramAudio, sendTypingOn, sleep, fetchIgProfile } from "./instagram";
 import { instantFilter, classifyWithHaiku } from "./filter";
@@ -43,9 +49,11 @@ function requireDashboardKey(req: express.Request, res: express.Response, next: 
   res.status(401).json({ error: "dashboard key required" });
 }
 app.use([
-  "/conversations", "/escalations", "/suggest", "/away", "/experiments",
+  "/conversations", "/escalations", "/suggest", "/suggestions", "/away", "/experiments",
   "/distribution", "/tags", "/tag-rules", "/pause", "/resume", "/deploy-ai",
-  "/reset", "/reload", "/research", "/clients",
+  "/reset", "/reload", "/research", "/clients", "/send", "/voice", "/voice-profile",
+  "/summary", "/timeline", "/notes", "/comment-triggers", "/follow-ups", "/links",
+  "/rate", "/revenue",
 ], requireDashboardKey);
 
 // ── Client list + sanitized config (for the dashboard) ──
@@ -74,7 +82,8 @@ app.get("/clients/:clientId/config", (req, res) => {
 
 // Health check
 app.get("/health", (_req, res) => {
-  res.json({ status: "ok", clients: listClients(), timestamp: new Date().toISOString() });
+  // baseUrl surfaced so a stale BASE_URL env var (breaks tracked links + audio hosting) is visible
+  res.json({ status: "ok", clients: listClients(), baseUrl: config.baseUrl, timestamp: new Date().toISOString() });
 });
 
 // ── Legal pages (required for Meta App publishing) ──
@@ -283,6 +292,29 @@ app.post("/webhook", async (req, res) => {
     if (body.object !== "instagram") return;
 
     for (const entry of body.entry || []) {
+      // ── Comment automation: keyword on a post/reel → private-reply DM ──
+      for (const change of entry.changes || []) {
+        if (change.field !== "comments") continue;
+        const value = change.value || {};
+        const client = findClientByIgAccount(entry.id);
+        if (!client?.instagram?.accessToken) continue;
+        if (String(value.from?.id) === String(client.instagram.accountId)) continue; // own comment
+        const commentText = (value.text || "").toLowerCase();
+        const triggers = readJson<Array<{ keyword: string; reply: string }>>(["settings", client.id, "comment-triggers"], []);
+        const hit = triggers.find((t) => t.keyword && commentText.includes(t.keyword.toLowerCase()));
+        if (!hit) continue;
+        try {
+          await sendPrivateReply(client.instagram.accountId, client.instagram.accessToken, value.id, hit.reply);
+          if (value.from?.id) {
+            updateConvoMeta(client.id, String(value.from.id), { context: `commented "${hit.keyword}" on your post` });
+            await logMessageToSupabase(client.id, String(value.from.id), hit.reply, "assistant_manual", value.from?.username);
+          }
+          logger.info("Comment trigger fired", { clientId: client.id, keyword: hit.keyword, commenter: value.from?.username });
+        } catch (err: any) {
+          logger.error("Comment trigger send failed", { clientId: client.id, error: err.message });
+        }
+      }
+
       for (const event of entry.messaging || []) {
         // Skip non-message events (reads, deliveries)
         if (!event.message) continue;
@@ -329,6 +361,18 @@ app.post("/webhook", async (req, res) => {
 
         // Log the lead's message before any filtering
         await logMessageToSupabase(client.id, senderId, messageText, "user", undefined, profile?.name);
+
+        // Contact capture — emails/phones in messages get pinned to the lead
+        const contact = extractContactInfo(messageText);
+        if (contact.email || contact.phone) {
+          const existing = getConvoMeta(client.id, senderId).contact || {};
+          updateConvoMeta(client.id, senderId, { contact: { ...existing, ...contact } });
+          logger.info("Contact info captured", { clientId: client.id, senderId, ...contact });
+        }
+        // Story context — know what triggered the DM
+        if (event.message.reply_to?.story) {
+          updateConvoMeta(client.id, senderId, { context: "replied to your story" });
+        }
 
         // ── Escalated conversations wait for a human — no AI, no exceptions ──
         const meta = getConvoMeta(client.id, senderId);
@@ -551,9 +595,11 @@ async function processMessage(
   if (shouldShowBookingLink && userConfirmed) {
     const link = client.links?.booking?.url || client.links?.vsl?.url || client.links?.payment?.url;
     if (link) {
+      // Wrap in a tracked link — if they never click it, the leak nudger follows up
+      const tracked = createTrackedLink(client.id, senderId, link, "booking");
       await sendTypingOn(ig.accountId, ig.accessToken, senderId);
       await sleep(2000 + Math.random() * 2000);
-      await sendInstagramText(ig.accountId, ig.accessToken, senderId, link);
+      await sendInstagramText(ig.accountId, ig.accessToken, senderId, tracked.url);
       rateLimiter.recordSent(client.id);
     }
   }
@@ -1009,20 +1055,24 @@ app.get("/conversations/:clientId", async (req, res) => {
   const tag = typeof req.query.tag === "string" ? req.query.tag : undefined;
 
   if (supabase) {
-    try {
-      let query = supabase
-        .from("conversations")
-        .select("id, subscriber_id, ig_username, ig_name, message_count, outcome, phase, stage, tags, needs_human, escalation_reason, suggested_reply, ai_paused, lead_score, last_message_at")
-        .eq("client_id", clientId)
-        .order("last_message_at", { ascending: false })
-        .limit(200);
-      if (tag) query = query.contains("tags", [tag]);
-      const { data, error } = await query;
-      if (!error && data) {
-        res.json({ source: "supabase", conversations: data });
-        return;
-      }
-    } catch { /* fall through to file store */ }
+    const baseCols = "id, subscriber_id, ig_username, ig_name, message_count, outcome, phase, stage, tags, needs_human, escalation_reason, suggested_reply, ai_paused, lead_score, last_message_at";
+    // Newer columns need supabase-revenue-migration.sql — degrade gracefully without them
+    for (const cols of [`${baseCols}, ai_summary, deal_value, cash_collected`, baseCols]) {
+      try {
+        let query = supabase
+          .from("conversations")
+          .select(cols)
+          .eq("client_id", clientId)
+          .order("last_message_at", { ascending: false })
+          .limit(200);
+        if (tag) query = query.contains("tags", [tag]);
+        const { data, error } = await query;
+        if (!error && data) {
+          res.json({ source: "supabase", conversations: data });
+          return;
+        }
+      } catch { /* try narrower select, then file store */ }
+    }
   }
 
   res.json({ source: "files", conversations: listByTag(clientId, tag) });
@@ -1166,6 +1216,234 @@ app.post("/tag-rules/:clientId", (req, res) => {
   res.json(setTagRules(req.params.clientId, req.body || {}));
 });
 
+// ── Manual send: type in the dashboard, lands in their DMs ──
+// Sending manually = taking over, so the AI pauses on this conversation.
+
+app.post("/send/:clientId/:subscriberId", async (req, res) => {
+  const { clientId, subscriberId } = req.params;
+  const client = loadClient(clientId);
+  if (!client?.instagram?.accessToken) {
+    res.status(400).json({ error: "This client has no Instagram credentials" });
+    return;
+  }
+  const text = (req.body?.text || "").trim();
+  const imageUrl = (req.body?.imageUrl || "").trim();
+  if (!text && !imageUrl) {
+    res.status(400).json({ error: "text or imageUrl required" });
+    return;
+  }
+  try {
+    const ig = client.instagram;
+    if (imageUrl) await sendInstagramImage(ig.accountId, ig.accessToken, subscriberId, imageUrl);
+    if (text) await sendInstagramText(ig.accountId, ig.accessToken, subscriberId, text);
+    rateLimiter.recordSent(clientId);
+    const history = loadHistory(clientId, subscriberId);
+    history.push({ role: "assistant", content: text || `[image] ${imageUrl}` });
+    saveHistory(clientId, subscriberId, history);
+    await logMessageToSupabase(clientId, subscriberId, text || `[image] ${imageUrl}`, "assistant_manual");
+    await pauseConversation(clientId, subscriberId, "dashboard");
+    res.json({ sent: true, aiPaused: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Voice notes: typed text → the creator's cloned voice ──
+
+app.post("/voice/:clientId/preview", async (req, res) => {
+  const client = loadClient(req.params.clientId);
+  if (!client) { res.status(404).json({ error: "Unknown client" }); return; }
+  try {
+    const { url } = await generateVoiceNote(client, (req.body?.text || "").trim() || "hey just wanted to send you a quick voice note about this", {
+      ambience: req.body?.ambience,
+      stability: req.body?.stability,
+      similarityBoost: req.body?.similarityBoost,
+      style: req.body?.style,
+    });
+    res.json({ url, ambiences: ["none", ...Object.keys(AMBIENCE_PRESETS)] });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post("/voice/:clientId/:subscriberId/send", async (req, res) => {
+  const client = loadClient(req.params.clientId);
+  if (!client) { res.status(404).json({ error: "Unknown client" }); return; }
+  const text = (req.body?.text || "").trim();
+  if (!text) { res.status(400).json({ error: "text required" }); return; }
+  try {
+    const { url } = await sendVoiceNote(client, req.params.subscriberId, text, { ambience: req.body?.ambience });
+    rateLimiter.recordSent(client.id);
+    await pauseConversation(client.id, req.params.subscriberId, "dashboard");
+    res.json({ sent: true, url, aiPaused: true });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get("/voice-profile/:clientId", (req, res) => {
+  res.json({ profile: getVoiceProfile(req.params.clientId) });
+});
+
+app.post("/voice-profile/:clientId/analyze", async (req, res) => {
+  const client = loadClient(req.params.clientId);
+  if (!client) { res.status(404).json({ error: "Unknown client" }); return; }
+  try {
+    res.json({ profile: await analyzeVoiceProfile(client, req.body?.samples) });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ── Copilot: three smart replies + structured summary ──
+
+app.post("/suggestions/:clientId/:subscriberId", async (req, res) => {
+  const client = loadClient(req.params.clientId);
+  if (!client) { res.status(404).json({ error: "Unknown client" }); return; }
+  try {
+    const suggestions = await suggestReplies(client, loadHistory(req.params.clientId, req.params.subscriberId), req.body?.instruction);
+    res.json({ suggestions });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/summary/:clientId/:subscriberId", async (req, res) => {
+  const client = loadClient(req.params.clientId);
+  if (!client) { res.status(404).json({ error: "Unknown client" }); return; }
+  try {
+    res.json(await summarizeConversation(client, req.params.subscriberId, loadHistory(req.params.clientId, req.params.subscriberId)));
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Lead timeline: every interaction, one scroll ──
+
+app.get("/timeline/:clientId/:subscriberId", async (req, res) => {
+  const { clientId, subscriberId } = req.params;
+  const meta = getConvoMeta(clientId, subscriberId);
+  const events: Array<{ at: string; type: string; label: string }> = [];
+
+  if (meta.context) events.push({ at: meta.updatedAt || new Date().toISOString(), type: "context", label: `Entered via: ${meta.context}` });
+  if (meta.bookedAt) events.push({ at: meta.bookedAt, type: "booked", label: "Call booked" });
+  if (meta.escalatedAt) events.push({ at: meta.escalatedAt, type: "escalated", label: `Escalated: ${meta.escalationReason || "AI confidence low"}` });
+  if (meta.dealValue) events.push({ at: meta.updatedAt || new Date().toISOString(), type: "revenue", label: `Deal won — $${meta.dealValue}${meta.cashCollected ? ` ($${meta.cashCollected} collected)` : ""}` });
+  for (const n of meta.notes || []) events.push({ at: n.at, type: "note", label: `Note: ${n.text}` });
+
+  const { links } = getLinksBoard(clientId);
+  for (const l of links.filter((x) => x.subscriberId === subscriberId)) {
+    events.push({ at: l.createdAt, type: "link", label: `${l.label} link sent` });
+    if (l.clickedAt) events.push({ at: l.clickedAt, type: "click", label: `${l.label} link clicked` });
+    if (l.nudgedAt) events.push({ at: l.nudgedAt, type: "nudge", label: "No-click follow-up sent" });
+  }
+
+  if (supabase) {
+    try {
+      const { data: rows } = await supabase
+        .from("conversations").select("id, first_message_at")
+        .eq("client_id", clientId).eq("subscriber_id", subscriberId)
+        .order("message_count", { ascending: false }).limit(1);
+      if (rows?.[0]) {
+        if (rows[0].first_message_at) events.push({ at: rows[0].first_message_at, type: "start", label: "First message" });
+        const { data: evts } = await supabase
+          .from("conversation_events")
+          .select("event_type, phase, created_at")
+          .eq("conversation_id", rows[0].id)
+          .order("created_at", { ascending: true }).limit(100);
+        for (const e of evts || []) {
+          if (e.event_type === "message_processed") continue; // too noisy
+          events.push({ at: e.created_at, type: e.event_type, label: e.event_type.replace(/_/g, " ") + (e.phase ? ` (${e.phase})` : "") });
+        }
+        const { data: fus } = await supabase
+          .from("follow_ups").select("follow_up_number, status, scheduled_at, sent_at")
+          .eq("client_id", clientId).eq("subscriber_id", subscriberId);
+        for (const f of fus || []) {
+          events.push({ at: f.sent_at || f.scheduled_at, type: "follow_up", label: `Follow-up #${f.follow_up_number} ${f.status}` });
+        }
+      }
+    } catch { /* timeline still works from local data */ }
+  }
+
+  events.sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
+  res.json({ events });
+});
+
+// ── Notes ──
+
+app.post("/notes/:clientId/:subscriberId", (req, res) => {
+  const text = (req.body?.text || "").trim();
+  if (!text) { res.status(400).json({ error: "text required" }); return; }
+  const meta = getConvoMeta(req.params.clientId, req.params.subscriberId);
+  const notes = [...(meta.notes || []), { text, at: new Date().toISOString() }];
+  res.json(updateConvoMeta(req.params.clientId, req.params.subscriberId, { notes }));
+});
+
+// ── Revenue tracking ──
+
+app.post("/revenue/:clientId/:subscriberId", (req, res) => {
+  const dealValue = Number(req.body?.dealValue) || 0;
+  const cashCollected = Number(req.body?.cashCollected) || 0;
+  const meta = updateConvoMeta(req.params.clientId, req.params.subscriberId, {
+    dealValue, cashCollected,
+    ...(dealValue > 0 ? { stage: "booked" as any } : {}),
+  });
+  res.json(meta);
+});
+
+// ── Comment triggers (keyword on a post → auto-DM) ──
+
+app.get("/comment-triggers/:clientId", (req, res) => {
+  res.json({ triggers: readJson(["settings", req.params.clientId, "comment-triggers"], []) });
+});
+
+app.post("/comment-triggers/:clientId", (req, res) => {
+  const triggers = (Array.isArray(req.body?.triggers) ? req.body.triggers : [])
+    .filter((t: any) => t?.keyword?.trim() && t?.reply?.trim())
+    .map((t: any) => ({ keyword: t.keyword.trim(), reply: t.reply.trim() }));
+  writeJson(["settings", req.params.clientId, "comment-triggers"], triggers);
+  res.json({ triggers });
+});
+
+// ── Follow-ups: ghosted-lead recovery + custom reminders ──
+
+app.get("/follow-ups/:clientId", async (req, res) => {
+  res.json(await getFollowUpBoard(req.params.clientId));
+});
+
+app.post("/follow-ups/:clientId/auto", (req, res) => {
+  res.json({ auto: setAutoFollowUp(req.params.clientId, req.body?.enabled === true) });
+});
+
+app.post("/follow-ups/:clientId/:subscriberId/send", async (req, res) => {
+  const result = await sendFollowUpNow(req.params.clientId, req.params.subscriberId);
+  res.status(result.sent ? 200 : 400).json(result);
+});
+
+app.post("/follow-ups/:clientId/:subscriberId/schedule", async (req, res) => {
+  const result = await scheduleCustomFollowUp(req.params.clientId, req.params.subscriberId, Number(req.body?.days) || 1, req.body?.message);
+  res.status(result.scheduled ? 200 : 400).json(result);
+});
+
+// ── Tracked links ──
+
+app.get("/links/:clientId", (req, res) => {
+  res.json(getLinksBoard(req.params.clientId));
+});
+
+// Public redirect — this is the link leads actually tap
+app.get("/l/:id", (req, res) => {
+  const destination = recordClick(req.params.id);
+  if (!destination) { res.status(404).send("Link not found"); return; }
+  res.redirect(302, destination);
+});
+
+// ── DM budget ──
+
+app.get("/rate/:clientId", (req, res) => {
+  res.json(rateLimiter.getStatus(req.params.clientId));
+});
+
 // ── Research endpoints ──
 
 app.post("/research/run", async (_req, res) => {
@@ -1192,13 +1470,52 @@ setInterval(cleanupAudio, 30 * 60 * 1000);
 // Load all clients on startup
 loadAllClients();
 
+// ── Link-leak nudger: unclicked links get a follow-up before the lead is gone ──
+async function nudgeUnclickedLinks(): Promise<void> {
+  for (const clientId of listClients()) {
+    if (!isAutoFollowUpEnabled(clientId)) continue;
+    const client = loadClient(clientId);
+    if (!client?.instagram?.accessToken) continue;
+    for (const link of getNudgeCandidates(clientId, 6)) {
+      if (rateLimiter.getStatus(clientId).level === "critical") break;
+      try {
+        const ig = client.instagram;
+        const nudge = "btw did that link come through for you?";
+        await sendTypingOn(ig.accountId, ig.accessToken, link.subscriberId);
+        await sleep(2000 + Math.random() * 3000);
+        await sendInstagramText(ig.accountId, ig.accessToken, link.subscriberId, nudge);
+        rateLimiter.recordSent(clientId);
+        markNudged(clientId, link.id);
+        const history = loadHistory(clientId, link.subscriberId);
+        history.push({ role: "assistant", content: nudge });
+        saveHistory(clientId, link.subscriberId, history);
+        await logMessageToSupabase(clientId, link.subscriberId, nudge, "assistant");
+        logger.info("No-click nudge sent", { clientId, subscriberId: link.subscriberId, linkId: link.id });
+      } catch (err: any) {
+        logger.error("No-click nudge failed", { clientId, linkId: link.id, error: err.message });
+      }
+    }
+  }
+}
+
 app.listen(config.port, () => {
   logger.info(`AI Setter Pro running on port ${config.port}`);
   logger.info(`Clients: ${listClients().join(", ") || "none"}`);
   logger.info(`Webhook: ${config.baseUrl}/webhook`);
+  logger.info(`Dashboard: ${config.baseUrl}/dashboard`);
 
-  // Follow-ups disabled — was sending to coach-handled convos
-  // TODO: re-enable once dashboard has manual follow-up controls
+  // Follow-up engine — per-client opt-in via the dashboard (Controls → Follow-ups).
+  // detectAndScheduleFollowUps only touches clients with auto enabled;
+  // processDueFollowUps also delivers manually scheduled reminders.
+  setInterval(async () => {
+    try {
+      await detectAndScheduleFollowUps();
+      await processDueFollowUps();
+      await nudgeUnclickedLinks();
+    } catch (err: any) {
+      logger.error("Follow-up cycle failed", { error: err.message });
+    }
+  }, 30 * 60 * 1000);
 });
 
 export default app;
