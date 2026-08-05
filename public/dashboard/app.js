@@ -161,18 +161,24 @@ async function toggleAway() {
 
 /* ── router ── */
 const pages = {};
+const PAGE_TITLES = {
+  overview: "Overview", inbox: "Inbox", escalations: "Escalations", followups: "Follow-ups",
+  voice: "Voice", experiments: "A/B testing", automations: "Automations",
+  playground: "Playground", controls: "Controls", playbook: "Playbook", research: "Research",
+};
 function route() {
   clearTimers();
   const page = (location.hash.replace("#/", "") || "overview").split("?")[0];
   state.page = pages[page] ? page : "overview";
   $$("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.page === state.page));
+  $("#topbar-title").textContent = PAGE_TITLES[state.page] || "";
   view.innerHTML = "";
   pages[state.page]();
 }
 
 /* ══ OVERVIEW ══ */
 pages.overview = () => {
-  view.innerHTML = `<div class="page-title">Overview</div><div class="page-sub">Everything your AI setter is doing right now.</div><div id="ov"></div>`;
+  view.innerHTML = `<div class="page-sub">Everything your AI setter is doing right now.</div><div id="ov"></div>`;
   every(10000, renderOverview);
 };
 
@@ -220,7 +226,7 @@ async function renderOverview() {
             <div class="funnel-row">
               <span class="funnel-name">${STAGE_LABEL[s]}</span>
               <div class="funnel-bar"><div class="funnel-fill" style="width:${(stageCounts[s] / max) * 100}%"></div></div>
-              <span class="funnel-count">${stageCounts[s]}</span>
+              <span class="funnel-count"><b>${stageCounts[s]}</b> · ${total ? Math.round((stageCounts[s] / total) * 100) : 0}%</span>
             </div>`).join("")}
         </div>
         <div class="card">
@@ -232,7 +238,7 @@ async function renderOverview() {
               <div class="meta"><div class="top"><span class="name">${esc(displayName(c))}</span><span class="time">${ago(c.lastAt)}</span></div>
               <div class="chips">${c.stage ? `<span class="chip violet">${STAGE_LABEL[c.stage] || c.stage}</span>` : ""}${c.tags.slice(0, 2).map((t) => `<span class="chip ${TAG_COLOR[t] || "blue"}">${esc(t)}</span>`).join("")}</div></div>
             </div>`;
-          }).join("") : `<div class="empty"><b>No conversations yet</b>They'll appear here the moment a lead DMs.</div>`}
+          }).join("") : `<div class="empty"><b>No conversations yet</b>They'll appear the moment a lead DMs.<div style="margin-top:14px"><a class="btn sm" href="#/playground">Try the bot in the Playground</a></div></div>`}
         </div>
       </div>
       <div class="card" style="margin-top:14px">
@@ -510,7 +516,7 @@ function bindSuggestions(id) {
 
 /* ══ ESCALATIONS ══ */
 pages.escalations = () => {
-  view.innerHTML = `<div class="page-title">Escalations</div><div class="page-sub">Conversations the AI handed to you — with a drafted reply ready to send.</div><div class="grid" id="escs"></div>`;
+  view.innerHTML = `<div class="page-sub">Conversations the AI handed to you — with a drafted reply ready to send.</div><div class="grid" id="escs"></div>`;
   every(8000, renderEscalations);
 };
 
@@ -553,7 +559,7 @@ async function escAction(act, id, btn) {
 /* ══ EXPERIMENTS ══ */
 pages.experiments = () => {
   view.innerHTML = `
-    <div class="page-title">A/B testing</div>
+    
     <div class="page-sub">Run experiments on openers, objection handling, and CTAs. Leads are split automatically — the winner shows itself.</div>
     <div class="grid two-col" style="align-items:start">
       <div class="card">
@@ -620,7 +626,7 @@ async function renderExperiments() {
 /* ══ CONTROLS ══ */
 pages.controls = () => {
   view.innerHTML = `
-    <div class="page-title">Controls</div>
+    
     <div class="page-sub">Decide exactly how much of your pipeline the AI owns.</div>
     <div class="grid two-col" style="align-items:start">
       <div class="grid">
@@ -732,7 +738,7 @@ function renderDebrief() {
 
 /* ══ FOLLOW-UPS ══ */
 pages.followups = () => {
-  view.innerHTML = `<div class="page-title">Follow-ups</div><div class="page-sub">Ghosted leads get a 3-step recovery sequence. Unclicked links get nudged. Nothing slips.</div><div id="fu"></div>`;
+  view.innerHTML = `<div class="page-sub">Ghosted leads get a 3-step recovery sequence. Unclicked links get nudged. Nothing slips.</div><div id="fu"></div>`;
   every(15000, renderFollowUps);
 };
 
@@ -803,7 +809,7 @@ async function renderFollowUps() {
 
 /* ══ VOICE STUDIO ══ */
 pages.voice = () => {
-  view.innerHTML = `<div class="page-title">Voice</div><div class="page-sub">Type a message — the lead hears it in your voice. With real-world background sound if you want it.</div><div id="vs"></div>`;
+  view.innerHTML = `<div class="page-sub">Type a message — the lead hears it in your voice. With real-world background sound if you want it.</div><div id="vs"></div>`;
   renderVoiceStudio();
 };
 
@@ -866,7 +872,7 @@ async function renderVoiceStudio() {
 
 /* ══ AUTOMATIONS ══ */
 pages.automations = () => {
-  view.innerHTML = `<div class="page-title">Automations</div><div class="page-sub">Comment a keyword on your post → instant DM. The first touchpoint, automated.</div><div id="auto"></div>`;
+  view.innerHTML = `<div class="page-sub">Comment a keyword on your post → instant DM. The first touchpoint, automated.</div><div id="auto"></div>`;
   renderAutomations();
 };
 
@@ -918,7 +924,7 @@ pages.playground = () => {
   const sid = `dash_${Math.random().toString(36).slice(2, 10)}`;
   state.playSession = sid;
   view.innerHTML = `
-    <div class="page-title">Playground</div>
+    
     <div class="page-sub">Talk to your own AI setter as if you were a lead. Test the playbook before real leads do.</div>
     <div class="card thread" style="height:calc(100vh - 210px);min-height:420px">
       <div class="msgs" id="play-msgs"><div class="empty"><b>Say hi as a lead</b>The bot replies with the real playbook, real phases, real rules.</div></div>
@@ -962,7 +968,7 @@ pages.playground = () => {
 
 /* ══ PLAYBOOK ══ */
 pages.playbook = () => {
-  view.innerHTML = `<div class="page-title">Playbook</div><div class="page-sub">Exactly how your AI sells — its DNA, rules, and offers.</div><div id="pb"></div>`;
+  view.innerHTML = `<div class="page-sub">Exactly how your AI sells — its DNA, rules, and offers.</div><div id="pb"></div>`;
   renderPlaybook();
 };
 
@@ -1005,7 +1011,7 @@ async function renderPlaybook() {
 /* ══ RESEARCH ══ */
 pages.research = () => {
   view.innerHTML = `
-    <div class="page-title">Research</div>
+    
     <div class="page-sub">The autoresearcher studies every conversation and feeds what works back into the AI's prompts.</div>
     <div style="display:flex;gap:8px;margin-bottom:14px">
       <button class="btn primary" id="res-run"><svg><use href="#i-bolt"/></svg>Run analysis now</button>

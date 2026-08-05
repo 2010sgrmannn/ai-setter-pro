@@ -39,13 +39,16 @@
   <aside class="sidebar">
     <div class="logo"><span class="logo-mark"><svg><use href="#i-bolt"/></svg></span><span class="logo-text">Setter<b>Pro</b></span></div>
     <nav id="nav">
+      <span class="nav-label">Monitor</span>
       <a href="#/overview" data-page="overview"><svg><use href="#i-grid"/></svg>Overview</a>
       <a href="#/inbox" data-page="inbox"><svg><use href="#i-inbox"/></svg>Inbox<span class="nav-badge" id="badge-inbox"></span></a>
       <a href="#/escalations" data-page="escalations"><svg><use href="#i-alert"/></svg>Escalations<span class="nav-badge hot" id="badge-esc"></span></a>
+      <span class="nav-label">Grow</span>
       <a href="#/followups" data-page="followups"><svg><use href="#i-clock"/></svg>Follow-ups</a>
       <a href="#/voice" data-page="voice"><svg><use href="#i-mic"/></svg>Voice</a>
       <a href="#/experiments" data-page="experiments"><svg><use href="#i-flask"/></svg>A/B testing</a>
       <a href="#/automations" data-page="automations"><svg><use href="#i-bolt"/></svg>Automations</a>
+      <span class="nav-label">Configure</span>
       <a href="#/playground" data-page="playground"><svg><use href="#i-chat"/></svg>Playground</a>
       <a href="#/controls" data-page="controls"><svg><use href="#i-sliders"/></svg>Controls</a>
       <a href="#/playbook" data-page="playbook"><svg><use href="#i-book"/></svg>Playbook</a>
@@ -58,10 +61,9 @@
 
   <div class="main">
     <header class="topbar">
+      <span class="topbar-title" id="topbar-title">Overview</span>
       <select id="client-select" class="client-select" title="Active client"></select>
-      <div class="topbar-right">
-        <button class="away-toggle" id="away-toggle"><svg><use href="#i-moon"/></svg><span>Away mode</span></button>
-      </div>
+      <button class="away-toggle" id="away-toggle"><svg><use href="#i-moon"/></svg><span>Away mode</span></button>
     </header>
     <main id="view" class="view"></main>
   </div>
