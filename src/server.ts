@@ -16,6 +16,7 @@ import { summarizeConversation, suggestReplies, analyzeVoiceProfile, getVoicePro
 import { getFollowUpBoard, sendFollowUpNow, setAutoFollowUp, isAutoFollowUpEnabled, scheduleCustomFollowUp } from "./follow-up";
 import { sendInstagramImage, sendPrivateReply } from "./instagram";
 import { readJson, writeJson } from "./store";
+import { oauthConfigured, buildAuthUrl, verifyState, completeOAuth, getConnection, loadConnections, refreshConnections } from "./instagram-oauth";
 import { generateSpeech, cleanupAudio } from "./elevenlabs";
 import { sendInstagramText, sendInstagramAudio, sendTypingOn, sleep, fetchIgProfile } from "./instagram";
 import { instantFilter, classifyWithHaiku } from "./filter";
@@ -53,8 +54,58 @@ app.use([
   "/distribution", "/tags", "/tag-rules", "/pause", "/resume", "/deploy-ai",
   "/reset", "/reload", "/research", "/clients", "/send", "/voice", "/voice-profile",
   "/summary", "/timeline", "/notes", "/comment-triggers", "/follow-ups", "/links",
-  "/rate", "/revenue",
+  "/rate", "/revenue", "/connect", "/instagram/status",
 ], requireDashboardKey);
+
+// ── "Login with Instagram" — one click, no token copy-pasting ──
+
+app.get("/instagram/status/:clientId", (req, res) => {
+  const conn = getConnection(req.params.clientId);
+  const client = loadClient(req.params.clientId);
+  res.json({
+    configured: oauthConfigured(),
+    connected: !!(conn || client?.instagram?.accessToken),
+    method: conn ? "oauth" : client?.instagram?.accessToken ? "manual_token" : null,
+    username: conn?.username || null,
+    accountId: conn?.accountId || client?.instagram?.accountId || null,
+    expiresAt: conn?.expiresAt || null,
+    redirectUri: `${config.baseUrl}/instagram/callback`,
+  });
+});
+
+app.get("/connect/:clientId", (req, res) => {
+  if (!loadClient(req.params.clientId)) { res.status(404).send("Unknown client"); return; }
+  if (!oauthConfigured()) {
+    res.status(400).send(`<html><body style="font-family:sans-serif;background:#0b0c10;color:#eee;padding:60px;max-width:640px;margin:auto">
+      <h2>One-time setup needed</h2>
+      <p>Instagram login needs a Meta app. Once, for the whole platform:</p>
+      <ol style="line-height:2">
+        <li>developers.facebook.com → Create App → add product <b>Instagram &rarr; API setup with Instagram login</b></li>
+        <li>In that product's settings, add redirect URI: <code>${config.baseUrl}/instagram/callback</code></li>
+        <li>Set webhook callback <code>${config.baseUrl}/webhook</code> with your WEBHOOK_VERIFY_TOKEN, subscribe <b>messages</b> + <b>comments</b></li>
+        <li>On Railway, add env vars <b>META_APP_ID</b> and <b>META_APP_SECRET</b> (from App settings → Basic)</li>
+      </ol>
+      <p>After that every client connects with one click.</p></body></html>`);
+    return;
+  }
+  res.redirect(buildAuthUrl(req.params.clientId));
+});
+
+// Meta redirects here — public by necessity, protected by the signed state
+app.get("/instagram/callback", async (req, res) => {
+  const fail = (msg: string) => res.status(400).send(`<html><body style="font-family:sans-serif;background:#0b0c10;color:#eee;padding:60px;text-align:center"><h2>Connection failed</h2><p>${msg}</p><p><a style="color:#a89cff" href="/dashboard/">Back to dashboard</a></p></body></html>`);
+  if (req.query.error) { fail(String(req.query.error_description || req.query.error)); return; }
+  const clientId = verifyState(String(req.query.state || ""));
+  if (!clientId) { fail("Invalid state — start the connect flow from the dashboard."); return; }
+  try {
+    const conn = await completeOAuth(clientId, String(req.query.code || ""));
+    reloadClient(clientId); // re-merge with the fresh token + reindex webhook lookup
+    res.redirect(`/dashboard/#/playbook?connected=${encodeURIComponent(conn.username)}`);
+  } catch (err: any) {
+    logger.error("Instagram OAuth failed", { clientId, error: err.response?.data ? JSON.stringify(err.response.data) : err.message });
+    fail(err.response?.data?.error_message || err.response?.data?.error?.message || err.message);
+  }
+});
 
 // ── Client list + sanitized config (for the dashboard) ──
 
@@ -1467,8 +1518,16 @@ app.get("/research/learnings", (_req, res) => {
 // Cleanup old audio every 30 min
 setInterval(cleanupAudio, 30 * 60 * 1000);
 
-// Load all clients on startup
+// Load all clients on startup, then overlay durable Instagram connections
+// (Supabase-backed, so OAuth tokens survive redeploys) and refresh stale tokens.
 loadAllClients();
+loadConnections()
+  .then((connected) => {
+    connected.forEach((id) => reloadClient(id));
+    return refreshConnections();
+  })
+  .catch((err) => logger.error("Instagram connection load failed", { error: err.message }));
+setInterval(() => refreshConnections().catch(() => {}), 24 * 3600 * 1000);
 
 // ── Link-leak nudger: unclicked links get a follow-up before the lead is gone ──
 async function nudgeUnclickedLinks(): Promise<void> {

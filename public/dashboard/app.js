@@ -974,11 +974,23 @@ pages.playbook = () => {
 
 async function renderPlaybook() {
   const el = $("#pb"); if (!el) return;
+  // Toast after returning from the Instagram OAuth flow
+  const connectedUser = new URLSearchParams(location.hash.split("?")[1] || "").get("connected");
+  if (connectedUser) { toast(`@${connectedUser} connected — the AI is live on this account`); location.hash = "#/playbook"; }
   try {
-    const c = await get(`/clients/${state.clientId}/config`);
+    const [c, ig] = await Promise.all([
+      get(`/clients/${state.clientId}/config`),
+      get(`/instagram/status/${state.clientId}`).catch(() => null),
+    ]);
+    const key = localStorage.getItem("dash_key");
+    const connectUrl = `/connect/${state.clientId}${key ? `?key=${encodeURIComponent(key)}` : ""}`;
     el.innerHTML = `
-      <div style="display:flex;gap:8px;margin-bottom:14px;align-items:center">
-        ${c.instagram?.connected ? `<span class="chip green">Instagram connected</span>` : `<span class="chip amber">Instagram not connected</span>`}
+      <div style="display:flex;gap:8px;margin-bottom:14px;align-items:center;flex-wrap:wrap">
+        ${ig?.connected && ig.method === "oauth"
+          ? `<span class="chip green">@${esc(ig.username || "instagram")} connected · token auto-renews</span><a class="btn sm ghost" href="${connectUrl}" target="_blank">Reconnect</a>`
+          : ig?.connected
+          ? `<span class="chip blue">Instagram connected (manual token)</span><a class="btn sm" href="${connectUrl}" target="_blank">Switch to 1-click login</a>`
+          : `<a class="btn primary sm" href="${connectUrl}" target="_blank">Connect Instagram</a>${ig && !ig.configured ? `<span class="chip amber">needs META_APP_ID + META_APP_SECRET — the button explains</span>` : `<span class="chip">log in once — no token copy-pasting</span>`}`}
         ${(c.triggerKeywords || []).map((k) => `<span class="chip violet">trigger: ${esc(k)}</span>`).join("")}
         ${c.voice ? `<span class="chip pink">voice cloning on</span>` : ""}
         <button class="btn sm ghost" id="pb-reload" style="margin-left:auto"><svg><use href="#i-refresh"/></svg>Reload config</button>

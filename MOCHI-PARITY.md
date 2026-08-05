@@ -33,7 +33,19 @@ Optional auth: set `DASHBOARD_KEY` env var on Railway — the admin API then req
 - **Playground** — chat with your own bot using the real playbook before leads do.
 - **DM budget** — live 200/hr rate-limit meter on the overview.
 
-Run `supabase-revenue-migration.sql` for the `ai_summary` / `deal_value` / `cash_collected` columns (everything degrades gracefully without it). This doc maps each Mochi feature to how it works here and which endpoints drive it. Everything works without Supabase (file-backed under `data/`); when Supabase is configured, state is mirrored there so the dashboard can read it.
+Run `supabase-revenue-migration.sql` for the `ai_summary` / `deal_value` / `cash_collected` columns (everything degrades gracefully without it).
+
+## Login with Instagram (Mochi-style onboarding)
+
+Clients connect with one click instead of copy-pasting tokens: **Playbook → Connect Instagram** → Instagram login → done. Behind it: Instagram Business Login OAuth → long-lived token (60d) → webhook auto-subscribe (`messages`, `comments`) → stored in Supabase `ig_connections` (survives deploys; run `supabase-instagram-migration.sql`) → auto-refreshed after 45 days.
+
+One-time platform setup (this is the only reason Mochi "just works" — they did this once too):
+1. developers.facebook.com → Create App → add product **Instagram → API setup with Instagram login**
+2. Add OAuth redirect URI: `{BASE_URL}/instagram/callback`
+3. Webhook: `{BASE_URL}/webhook` + your `WEBHOOK_VERIFY_TOKEN`, subscribe **messages** + **comments**
+4. Railway env vars: `META_APP_ID`, `META_APP_SECRET`
+
+While the Meta app is in dev mode, only accounts added under App roles (testers) can connect; take the app through App Review (`instagram_business_manage_messages`) to onboard any client. Endpoints: `GET /connect/:clientId`, `GET /instagram/callback`, `GET /instagram/status/:clientId`. Manual tokens in `clients/*.json` still work — OAuth simply overrides when present. This doc maps each Mochi feature to how it works here and which endpoints drive it. Everything works without Supabase (file-backed under `data/`); when Supabase is configured, state is mirrored there so the dashboard can read it.
 
 ---
 

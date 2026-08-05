@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import { ClientConfig } from "./types";
 import { logger } from "./logger";
+import { getConnection } from "./instagram-oauth";
 
 const CLIENTS_DIR = path.resolve(__dirname, "..", "clients");
 const clientCache = new Map<string, ClientConfig>();
@@ -21,6 +22,12 @@ export function loadClient(clientId: string): ClientConfig | null {
   try {
     const raw = fs.readFileSync(filePath, "utf-8");
     const client = JSON.parse(raw) as ClientConfig;
+    // "Login with Instagram" connections override manual tokens in the JSON —
+    // the OAuth token is long-lived and auto-refreshed, the pasted one isn't.
+    const conn = getConnection(clientId);
+    if (conn && !client.instagram?.accessToken) {
+      client.instagram = { accountId: conn.accountId, accessToken: conn.accessToken };
+    }
     clientCache.set(clientId, client);
     // Index by Instagram account ID for webhook lookups
     if (client.instagram?.accountId) {
