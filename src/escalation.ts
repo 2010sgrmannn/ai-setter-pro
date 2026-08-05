@@ -144,6 +144,7 @@ export async function generateSuggestedReply(
   const response = await anthropic.messages.create({
     model: config.anthropic.model,
     max_tokens: 150,
+    thinking: { type: "disabled" },
     system: `You are an expert sales setter coach for ${client.name} (${client.brand}). Personality: ${client.personality}
 Draft ONE reply the human setter could send next to move this lead forward. Match the personality. Casual DM style. No commas. Lowercase. Max 2 short sentences. Reply with the message text only.`,
     messages: [{ role: "user", content: `Conversation so far:\n${recent}\n\nWhat should the setter say next?` }],

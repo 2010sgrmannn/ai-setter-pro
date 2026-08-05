@@ -98,6 +98,8 @@ async function generateInsights(
     const response = await anthropic.messages.create({
       model: config.anthropic.model,
       max_tokens: 1500,
+      // JSON-only output expected at content[0] — a thinking block would break parsing
+      thinking: { type: "disabled" },
       system: `You are a sales conversation analyst. Analyze these setter conversations to find patterns that lead to bookings vs ghosting. Be specific and actionable.
 
 Return ONLY valid JSON with this structure:

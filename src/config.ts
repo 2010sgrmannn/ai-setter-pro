@@ -8,7 +8,8 @@ export const config = {
   // Shared across all clients
   anthropic: {
     apiKey: process.env.ANTHROPIC_API_KEY || "",
-    model: "claude-sonnet-4-20250514",
+    // claude-sonnet-4-20250514 was retired June 2026 — requests 404
+    model: "claude-sonnet-5",
     classifierModel: "claude-haiku-4-5-20251001",
   },
 

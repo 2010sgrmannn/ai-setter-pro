@@ -111,6 +111,9 @@ export async function handleMessage(
     const response = await anthropic.messages.create({
       model: config.anthropic.model,
       max_tokens: 200,
+      // Sonnet 5 thinks by default and max_tokens caps thinking + text —
+      // a 200-token budget would be all thinking and no reply
+      thinking: { type: "disabled" },
       system: systemPrompt,
       messages: history,
     });
