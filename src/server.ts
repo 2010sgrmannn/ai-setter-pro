@@ -115,6 +115,19 @@ app.get("/connect/:clientId", (req, res) => {
   res.redirect(buildAuthUrl(req.params.clientId));
 });
 
+// Meta app housekeeping — deauthorize + data-deletion callbacks the
+// business-login settings form requires. Both must 200 with JSON.
+app.post("/instagram/deauthorize", express.urlencoded({ extended: true }), (req, res) => {
+  logger.info("Instagram deauthorize callback received");
+  res.json({ success: true });
+});
+app.post("/instagram/data-deletion", express.urlencoded({ extended: true }), (_req, res) => {
+  res.json({
+    url: `${config.baseUrl}/data-deletion`,
+    confirmation_code: `del_${Date.now().toString(36)}`,
+  });
+});
+
 // Meta redirects here — public by necessity, protected by the signed state
 app.get("/instagram/callback", async (req, res) => {
   const fail = (msg: string) => res.status(400).send(`<html><body style="font-family:sans-serif;background:#0b0c10;color:#eee;padding:60px;text-align:center"><h2>Connection failed</h2><p>${msg}</p><p><a style="color:#a89cff" href="/dashboard/">Back to dashboard</a></p></body></html>`);
