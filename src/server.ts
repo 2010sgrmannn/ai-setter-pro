@@ -1166,12 +1166,28 @@ app.get("/conversations/:clientId", async (req, res) => {
   res.json({ source: "files", conversations: listByTag(clientId, tag) });
 });
 
-app.get("/conversations/:clientId/:subscriberId", (req, res) => {
+app.get("/conversations/:clientId/:subscriberId", async (req, res) => {
   const { clientId, subscriberId } = req.params;
-  res.json({
-    meta: getConvoMeta(clientId, subscriberId),
-    messages: loadHistory(clientId, subscriberId),
-  });
+  // Local files only exist when the AI engaged on this container; Supabase has
+  // the full log (incl. observe-mode DMs and pre-deploy history) — use the
+  // richer of the two.
+  let messages = loadHistory(clientId, subscriberId);
+  if (supabase) {
+    try {
+      const { data: rows } = await supabase
+        .from("conversations")
+        .select("messages")
+        .eq("client_id", clientId)
+        .eq("subscriber_id", subscriberId)
+        .order("message_count", { ascending: false })
+        .limit(1);
+      const sbMessages = rows?.[0]?.messages;
+      if (Array.isArray(sbMessages) && sbMessages.length > messages.length) {
+        messages = sbMessages;
+      }
+    } catch { /* fall back to local */ }
+  }
+  res.json({ meta: getConvoMeta(clientId, subscriberId), messages });
 });
 
 // ── Smart escalation ──
