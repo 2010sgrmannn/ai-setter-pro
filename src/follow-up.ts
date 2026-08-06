@@ -6,6 +6,7 @@ import { sendInstagramText, sendTypingOn, sleep } from "./instagram";
 import { getGhostedConversations, scheduleFollowUp, getDueFollowUps, markFollowUpSent, markOutcome, logEvent, supabase } from "./supabase";
 import { RateLimiter } from "./rate-limiter";
 import { readJson, writeJson } from "./store";
+import { isObserveMode } from "./observe";
 
 const anthropic = new Anthropic({ apiKey: config.anthropic.apiKey });
 const rateLimiter = new RateLimiter();
@@ -198,6 +199,7 @@ export async function detectAndScheduleFollowUps(): Promise<void> {
     for (const convo of ghosted) {
       // Only clients that opted in from the dashboard get auto follow-ups
       if (!isAutoFollowUpEnabled(convo.client_id)) continue;
+      if (isObserveMode(convo.client_id)) continue;
 
       // Skip if AI never replied in this conversation — it's coach-handled
       const msgs = convo.messages || [];
@@ -284,6 +286,9 @@ export async function processDueFollowUps(): Promise<void> {
     logger.info("Processing due follow-ups", { count: due.length });
 
     for (const fu of due) {
+      // Observe mode blocks every automated send, even ones queued earlier
+      if (isObserveMode(fu.client_id)) continue;
+
       // Re-check conversation outcome (might have replied since scheduling)
       const { data: convo } = await supabase
         .from("conversations")

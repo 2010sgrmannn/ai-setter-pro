@@ -18,6 +18,7 @@ import { sendInstagramImage, sendPrivateReply } from "./instagram";
 import { readJson, writeJson } from "./store";
 import { oauthConfigured, buildAuthUrl, verifyState, completeOAuth, getConnection, loadConnections, refreshConnections } from "./instagram-oauth";
 import { translateBatch, translatePreview, voiceFitTranslate, Direction } from "./translate";
+import { isObserveMode, setObserveMode } from "./observe";
 import { generateSpeech, cleanupAudio } from "./elevenlabs";
 import { sendInstagramText, sendInstagramAudio, sendTypingOn, sleep, fetchIgProfile } from "./instagram";
 import { instantFilter, classifyWithHaiku } from "./filter";
@@ -56,6 +57,7 @@ app.use([
   "/reset", "/reload", "/research", "/clients", "/send", "/voice", "/voice-profile",
   "/summary", "/timeline", "/notes", "/comment-triggers", "/follow-ups", "/links",
   "/rate", "/revenue", "/connect", "/instagram/status", "/translate", "/compose-preview",
+  "/observe",
 ], requireDashboardKey);
 
 // ── Live translation for human setters (RU-speaking setter, EN leads) ──
@@ -462,6 +464,13 @@ app.post("/webhook", async (req, res) => {
           updateConvoMeta(client.id, senderId, { context: "replied to your story" });
         }
 
+        // ── OBSERVE MODE: hard stop before any AI path. Message is logged
+        // and visible in the dashboard; nothing gets sent, ever. ──
+        if (isObserveMode(client.id)) {
+          logger.info("Observe mode — DM logged, AI stays silent", { clientId: client.id, senderId });
+          continue;
+        }
+
         // ── Escalated conversations wait for a human — no AI, no exceptions ──
         const meta = getConvoMeta(client.id, senderId);
         if (meta.needsHuman) {
@@ -588,6 +597,12 @@ async function processMessage(
   messageText: string,
   context: MessageContext = {}
 ): Promise<void> {
+  // Belt to the webhook's suspenders: also blocks debounced queue flushes
+  // and the deploy-ai immediate-reply path.
+  if (isObserveMode(client.id)) {
+    logger.info("Observe mode — processMessage blocked", { clientId: client.id, senderId });
+    return;
+  }
   const startTime = Date.now();
 
   const payload: WebhookPayload = {
@@ -1082,6 +1097,10 @@ app.post("/deploy-ai/:clientId/:subscriberId", async (req, res) => {
     res.status(404).json({ error: "Client not found" });
     return;
   }
+  if (isObserveMode(clientId)) {
+    res.status(409).json({ error: "Client is in observe mode — the AI never replies until observe mode is turned off." });
+    return;
+  }
 
   await resumeConversation(clientId, subscriberId);
 
@@ -1559,6 +1578,16 @@ app.get("/rate/:clientId", (req, res) => {
   res.json(rateLimiter.getStatus(req.params.clientId));
 });
 
+// ── Observe mode: hard kill switch on all AI-initiated sends ──
+
+app.get("/observe/:clientId", (req, res) => {
+  res.json({ observe: isObserveMode(req.params.clientId) });
+});
+
+app.post("/observe/:clientId", (req, res) => {
+  res.json({ observe: setObserveMode(req.params.clientId, req.body?.enabled === true) });
+});
+
 // ── Research endpoints ──
 
 app.post("/research/run", async (_req, res) => {
@@ -1597,6 +1626,7 @@ setInterval(() => refreshConnections().catch(() => {}), 24 * 3600 * 1000);
 async function nudgeUnclickedLinks(): Promise<void> {
   for (const clientId of listClients()) {
     if (!isAutoFollowUpEnabled(clientId)) continue;
+    if (isObserveMode(clientId)) continue;
     const client = loadClient(clientId);
     if (!client?.instagram?.accessToken) continue;
     for (const link of getNudgeCandidates(clientId, 6)) {
