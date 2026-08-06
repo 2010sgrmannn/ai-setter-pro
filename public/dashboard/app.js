@@ -16,7 +16,23 @@ const state = {
   away: null,
   lastDebrief: null,
   timers: [],
+  ruMode: localStorage.getItem("dash_ru") === "1",
 };
+let threadToken = 0;
+
+/* ── Russian sub-lines: translate texts and patch them under the given nodes ── */
+async function applyRuLines(scope, texts, selector, token) {
+  if (!state.ruMode || !texts.length || !scope) return;
+  try {
+    const { translations } = await post(`/translate/${state.clientId}`, { texts, direction: "en2ru" });
+    if (token !== undefined && token !== threadToken) return; // thread re-rendered meanwhile
+    $$(selector, scope).forEach((node, i) => {
+      if (translations[i] && !node.querySelector(".ru-line")) {
+        node.insertAdjacentHTML("beforeend", `<div class="ru-line">${esc(translations[i])}</div>`);
+      }
+    });
+  } catch { /* sub-lines are best-effort */ }
+}
 
 /* ── fetch layer ── */
 async function api(path, opts = {}) {
@@ -441,19 +457,25 @@ async function renderThread(id, silent = false) {
         <input type="text" id="copilot-instr" placeholder="or steer it yourself + Enter" style="flex:1;min-width:150px;padding:6px 13px;border-radius:20px;font-size:12px" />
       </div>
       <div class="composer-row">
+        <button class="icon-btn ru ${state.ruMode ? "on" : ""}" id="ru-toggle" title="Compose in Russian — sent in English, in the client's voice">РУ</button>
         <button class="icon-btn mic" id="voice-toggle" title="Send as a voice note in your cloned voice"><svg><use href="#i-mic"/></svg></button>
         <select class="input" id="ambience-sel" style="display:none;width:118px;flex:none;border-radius:12px">
           <option value="none">no ambience</option><option value="cafe">caf&eacute;</option><option value="gym">gym</option><option value="car">car</option><option value="street">street</option>
         </select>
-        <input type="text" id="composer-text" placeholder="Type a reply — sending pauses the AI on this thread…" />
+        <input type="text" id="composer-text" placeholder="${state.ruMode ? "Пишите по-русски — отправится на английском в голосе клиента…" : "Type a reply — sending pauses the AI on this thread…"}" />
         <button class="icon-btn send" id="composer-send" title="Send"><svg><use href="#i-send"/></svg></button>
       </div>
-      <div class="composer-hint" id="composer-hint">the mic sends your typed message as a voice note in your cloned voice</div>
+      <div class="translate-preview" id="en-preview" style="display:none"></div>
+      <div class="composer-hint" id="composer-hint">${state.ruMode ? "перевод + подгонка под голос клиента + проверка правил — всё автоматически при отправке" : "the mic sends your typed message as a voice note in your cloned voice"}</div>
     </div>`;
 
   renderLeadPanel(c);
   const newMsgs = $(".msgs", el);
   if (atBottom || !silent) newMsgs.scrollTop = newMsgs.scrollHeight;
+
+  // Russian sub-lines under every bubble (cached — instant after first view)
+  const token = ++threadToken;
+  applyRuLines(el, (data.messages || []).map((m) => m.content.replace(VOICE_RE, "")), ".msg-row .bubble", token);
 
   const takeover = $("#btn-takeover");
   if (takeover) takeover.onclick = async () => { await post(`/pause/${state.clientId}/${id}`); toast("You have the conversation — AI paused"); renderThread(id); renderList(); };
@@ -482,18 +504,43 @@ async function renderThread(id, silent = false) {
     const btn = $("#composer-send"); btn.disabled = true;
     try {
       if (voiceMode) {
-        await post(`/voice/${state.clientId}/${id}/send`, { text, ambience: $("#ambience-sel").value });
-        toast("Voice note sent in your voice");
+        const r = await post(`/voice/${state.clientId}/${id}/send`, { text, ambience: $("#ambience-sel").value, translate: state.ruMode });
+        toast(state.ruMode && r.english ? `Voice note sent: "${r.english.slice(0, 60)}"` : "Voice note sent in your voice");
       } else {
-        await post(`/send/${state.clientId}/${id}`, { text });
-        toast("Sent — AI paused on this thread");
+        const r = await post(`/send/${state.clientId}/${id}`, { text, translate: state.ruMode });
+        toast(state.ruMode && r.english ? `Sent: "${r.english.slice(0, 60)}"${r.adjusted ? " · подогнано под голос" : ""}` : "Sent — AI paused on this thread");
       }
       $("#composer-text").value = "";
+      $("#en-preview").style.display = "none";
       renderThread(id); renderList();
     } catch (e) { toast(e.message.includes("Instagram") || e.message.includes("voice") ? e.message.replace(/^\d+\s*/, "") : "Send failed", false); btn.disabled = false; }
   };
   $("#composer-send").onclick = doSend;
   $("#composer-text").onkeydown = (e) => { if (e.key === "Enter") doSend(); };
+
+  // ── RU mode: toggle + live English preview while typing ──
+  $("#ru-toggle").onclick = () => {
+    state.ruMode = !state.ruMode;
+    localStorage.setItem("dash_ru", state.ruMode ? "1" : "0");
+    renderThread(id);
+  };
+  let previewTimer = null;
+  $("#composer-text").oninput = () => {
+    if (!state.ruMode) return;
+    clearTimeout(previewTimer);
+    const text = $("#composer-text").value.trim();
+    if (!text) { $("#en-preview").style.display = "none"; return; }
+    previewTimer = setTimeout(async () => {
+      try {
+        const { english } = await post(`/compose-preview/${state.clientId}`, { text });
+        const still = $("#composer-text");
+        if (english && still && still.value.trim()) {
+          $("#en-preview").textContent = `EN → ${english}`;
+          $("#en-preview").style.display = "";
+        }
+      } catch { /* preview is best-effort */ }
+    }, 700);
+  };
 
   // ── Copilot: preset pills or free steering ──
   const draft = async (instruction) => {
@@ -502,12 +549,13 @@ async function renderThread(id, silent = false) {
       state.lastSuggestions = { id, list: suggestions };
       $("#copilot-panel").innerHTML = renderSuggestions(suggestions);
       bindSuggestions(id);
+      applyRuLines($("#copilot-panel"), suggestions, ".sug-card .sug-body");
       $("#copilot-panel").scrollIntoView({ block: "nearest", behavior: "smooth" });
     } catch { toast("Couldn't draft suggestions", false); }
   };
   $$(".pill-btn", el).forEach((p) => p.onclick = () => { p.disabled = true; draft(p.dataset.cop).finally(() => { p.disabled = false; }); });
   $("#copilot-instr").onkeydown = (e) => { if (e.key === "Enter" && e.target.value.trim()) draft(e.target.value.trim()); };
-  if (sugs) bindSuggestions(id);
+  if (sugs) { bindSuggestions(id); applyRuLines($("#copilot-panel"), sugs, ".sug-card .sug-body"); }
 
   $("#t-remind").onclick = async () => {
     const days = Number(prompt("Follow up with this lead in how many days?", "2"));

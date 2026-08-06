@@ -17,6 +17,7 @@ import { getFollowUpBoard, sendFollowUpNow, setAutoFollowUp, isAutoFollowUpEnabl
 import { sendInstagramImage, sendPrivateReply } from "./instagram";
 import { readJson, writeJson } from "./store";
 import { oauthConfigured, buildAuthUrl, verifyState, completeOAuth, getConnection, loadConnections, refreshConnections } from "./instagram-oauth";
+import { translateBatch, translatePreview, voiceFitTranslate, Direction } from "./translate";
 import { generateSpeech, cleanupAudio } from "./elevenlabs";
 import { sendInstagramText, sendInstagramAudio, sendTypingOn, sleep, fetchIgProfile } from "./instagram";
 import { instantFilter, classifyWithHaiku } from "./filter";
@@ -54,8 +55,31 @@ app.use([
   "/distribution", "/tags", "/tag-rules", "/pause", "/resume", "/deploy-ai",
   "/reset", "/reload", "/research", "/clients", "/send", "/voice", "/voice-profile",
   "/summary", "/timeline", "/notes", "/comment-triggers", "/follow-ups", "/links",
-  "/rate", "/revenue", "/connect", "/instagram/status",
+  "/rate", "/revenue", "/connect", "/instagram/status", "/translate", "/compose-preview",
 ], requireDashboardKey);
+
+// ── Live translation for human setters (RU-speaking setter, EN leads) ──
+
+app.post("/translate/:clientId", async (req, res) => {
+  const texts = Array.isArray(req.body?.texts) ? req.body.texts.slice(0, 60).map((t: any) => String(t || "")) : [];
+  const direction: Direction = req.body?.direction === "ru2en" ? "ru2en" : "en2ru";
+  if (!texts.length) { res.json({ translations: [] }); return; }
+  try {
+    res.json({ translations: await translateBatch(texts, direction) });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post("/compose-preview/:clientId", async (req, res) => {
+  const text = (req.body?.text || "").trim();
+  if (!text) { res.json({ english: "" }); return; }
+  try {
+    res.json({ english: await translatePreview(text) });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
 
 // ── "Login with Instagram" — one click, no token copy-pasting ──
 
@@ -1277,13 +1301,19 @@ app.post("/send/:clientId/:subscriberId", async (req, res) => {
     res.status(400).json({ error: "This client has no Instagram credentials" });
     return;
   }
-  const text = (req.body?.text || "").trim();
+  let text = (req.body?.text || "").trim();
   const imageUrl = (req.body?.imageUrl || "").trim();
   if (!text && !imageUrl) {
     res.status(400).json({ error: "text or imageUrl required" });
     return;
   }
   try {
+    // RU compose mode: translate + rewrite into the client's voice + rule check
+    let adjusted = false, note = "";
+    if (text && req.body?.translate) {
+      const fitted = await voiceFitTranslate(client, loadHistory(clientId, subscriberId), text);
+      text = fitted.english; adjusted = fitted.adjusted; note = fitted.note;
+    }
     const ig = client.instagram;
     if (imageUrl) await sendInstagramImage(ig.accountId, ig.accessToken, subscriberId, imageUrl);
     if (text) await sendInstagramText(ig.accountId, ig.accessToken, subscriberId, text);
@@ -1293,7 +1323,7 @@ app.post("/send/:clientId/:subscriberId", async (req, res) => {
     saveHistory(clientId, subscriberId, history);
     await logMessageToSupabase(clientId, subscriberId, text || `[image] ${imageUrl}`, "assistant_manual");
     await pauseConversation(clientId, subscriberId, "dashboard");
-    res.json({ sent: true, aiPaused: true });
+    res.json({ sent: true, aiPaused: true, english: text, adjusted, note });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -1320,13 +1350,18 @@ app.post("/voice/:clientId/preview", async (req, res) => {
 app.post("/voice/:clientId/:subscriberId/send", async (req, res) => {
   const client = loadClient(req.params.clientId);
   if (!client) { res.status(404).json({ error: "Unknown client" }); return; }
-  const text = (req.body?.text || "").trim();
+  let text = (req.body?.text || "").trim();
   if (!text) { res.status(400).json({ error: "text required" }); return; }
   try {
+    // RU compose mode: the lead hears fluent English in the creator's voice
+    if (req.body?.translate) {
+      const fitted = await voiceFitTranslate(client, loadHistory(client.id, req.params.subscriberId), text);
+      text = fitted.english;
+    }
     const { url } = await sendVoiceNote(client, req.params.subscriberId, text, { ambience: req.body?.ambience });
     rateLimiter.recordSent(client.id);
     await pauseConversation(client.id, req.params.subscriberId, "dashboard");
-    res.json({ sent: true, url, aiPaused: true });
+    res.json({ sent: true, url, english: text, aiPaused: true });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
