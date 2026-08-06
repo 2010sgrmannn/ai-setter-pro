@@ -22,10 +22,11 @@ export function loadClient(clientId: string): ClientConfig | null {
   try {
     const raw = fs.readFileSync(filePath, "utf-8");
     const client = JSON.parse(raw) as ClientConfig;
-    // "Login with Instagram" connections override manual tokens in the JSON —
-    // the OAuth token is long-lived and auto-refreshed, the pasted one isn't.
+    // "Login with Instagram" connections ALWAYS override manual tokens in the
+    // JSON — the OAuth token is long-lived and auto-refreshed, the pasted one
+    // goes stale, and the connected account may differ from the JSON's.
     const conn = getConnection(clientId);
-    if (conn && !client.instagram?.accessToken) {
+    if (conn) {
       client.instagram = { accountId: conn.accountId, accessToken: conn.accessToken };
     }
     clientCache.set(clientId, client);
