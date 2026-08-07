@@ -335,6 +335,8 @@ export async function getClientStats(clientId: string): Promise<{
 
 // ── Log a single message to Supabase (always, regardless of AI state) ──
 
+// Returns the message count after logging (0 when Supabase is unavailable) —
+// passive stage tracking uses it to know how deep the conversation is.
 export async function logMessageToSupabase(
   clientId: string,
   subscriberId: string,
@@ -342,8 +344,8 @@ export async function logMessageToSupabase(
   role: "user" | "assistant" | "assistant_manual",
   igUsername?: string,
   igName?: string,
-): Promise<void> {
-  if (!supabase) return;
+): Promise<number> {
+  if (!supabase) return 0;
 
   const message = {
     role: role === "assistant_manual" ? "assistant" : role,
@@ -377,6 +379,7 @@ export async function logMessageToSupabase(
           ...(igName ? { ig_name: igName } : {}),
         })
         .eq("id", existing.id);
+      return messages.length;
     } else {
       // Create new conversation — AI paused by default (manual mode)
       await supabase
@@ -395,10 +398,12 @@ export async function logMessageToSupabase(
           ...(igUsername ? { ig_username: igUsername } : {}),
           ...(igName ? { ig_name: igName } : {}),
         });
+      return 1;
     }
   } catch (err: any) {
     logger.error("Supabase logMessageToSupabase failed", { error: err.message });
   }
+  return 0;
 }
 
 export { supabase };

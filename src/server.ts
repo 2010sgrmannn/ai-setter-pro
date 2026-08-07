@@ -19,6 +19,7 @@ import { readJson, writeJson } from "./store";
 import { oauthConfigured, buildAuthUrl, verifyState, completeOAuth, getConnection, loadConnections, refreshConnections } from "./instagram-oauth";
 import { translateBatch, translatePreview, voiceFitTranslate, Direction } from "./translate";
 import { isObserveMode, setObserveMode } from "./observe";
+import { deriveStage, advanceStage } from "./stage";
 import { transcribeVoiceNote } from "./stt";
 import { generateSpeech, cleanupAudio } from "./elevenlabs";
 import { sendInstagramText, sendInstagramAudio, sendTypingOn, sleep, fetchIgProfile } from "./instagram";
@@ -469,7 +470,19 @@ app.post("/webhook", async (req, res) => {
         const profile = await fetchIgProfile(senderId, client.instagram?.accessToken || "");
 
         // Log the lead's message before any filtering
-        await logMessageToSupabase(client.id, senderId, messageText, "user", undefined, profile?.name);
+        const msgCount = await logMessageToSupabase(client.id, senderId, messageText, "user", undefined, profile?.name);
+
+        // Passive funnel tracking — stage advances from raw traffic via the
+        // deterministic detector (zero AI cost), even in observe mode.
+        try {
+          const prevMeta = getConvoMeta(client.id, senderId);
+          const pseudoHistory = Array.from({ length: Math.max(msgCount, 1) }, () => ({ role: "user" as const, content: "" }));
+          const derived = advanceStage(
+            prevMeta.stage as any,
+            deriveStage({ phase: detectPhase(pseudoHistory, messageText), userMessage: messageText, history: pseudoHistory })
+          );
+          if (derived !== prevMeta.stage) updateConvoMeta(client.id, senderId, { stage: derived });
+        } catch { /* tracking is best-effort */ }
 
         // Contact capture — emails/phones in messages get pinned to the lead
         const contact = extractContactInfo(messageText);
