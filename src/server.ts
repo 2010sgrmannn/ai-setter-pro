@@ -19,6 +19,7 @@ import { readJson, writeJson } from "./store";
 import { oauthConfigured, buildAuthUrl, verifyState, completeOAuth, getConnection, loadConnections, refreshConnections } from "./instagram-oauth";
 import { translateBatch, translatePreview, voiceFitTranslate, Direction } from "./translate";
 import { isObserveMode, setObserveMode } from "./observe";
+import { transcribeVoiceNote } from "./stt";
 import { generateSpeech, cleanupAudio } from "./elevenlabs";
 import { sendInstagramText, sendInstagramAudio, sendTypingOn, sleep, fetchIgProfile } from "./instagram";
 import { instantFilter, classifyWithHaiku } from "./filter";
@@ -412,7 +413,25 @@ app.post("/webhook", async (req, res) => {
         const igAccountId = entry.id;
         const senderId = event.sender.id;
         const recipientId = event.recipient?.id || "";
-        const messageText = event.message.text || "";
+        let messageText = event.message.text || "";
+
+        // Attachments: voice notes get transcribed, images kept with their
+        // URL for inline display — nothing silently dropped anymore.
+        for (const att of event.message.attachments || []) {
+          const url = att.payload?.url || "";
+          if (att.type === "audio") {
+            const transcript = await transcribeVoiceNote(url);
+            messageText = `${messageText} [voice note] ${transcript || "(couldn't transcribe)"}`.trim();
+          } else if (att.type === "image") {
+            messageText = `${messageText} [image] ${url}`.trim();
+          } else if (att.type === "video") {
+            messageText = `${messageText} [video]`.trim();
+          } else if (att.type === "share" || att.type === "ig_reel") {
+            messageText = `${messageText} [shared a post]`.trim();
+          } else if (att.type === "story_mention") {
+            messageText = `${messageText} [mentioned you in a story]`.trim();
+          }
+        }
 
         if (!messageText.trim()) continue;
 
@@ -1162,7 +1181,7 @@ app.get("/conversations/:clientId", async (req, res) => {
   const tag = typeof req.query.tag === "string" ? req.query.tag : undefined;
 
   if (supabase) {
-    const baseCols = "id, subscriber_id, ig_username, ig_name, message_count, outcome, phase, stage, tags, needs_human, escalation_reason, suggested_reply, ai_paused, lead_score, last_message_at";
+    const baseCols = "id, subscriber_id, ig_username, ig_name, message_count, outcome, phase, stage, tags, needs_human, escalation_reason, suggested_reply, ai_paused, lead_score, last_message_at, last_message:messages->-1";
     // Newer columns need supabase-revenue-migration.sql — degrade gracefully without them
     for (const cols of [`${baseCols}, ai_summary, deal_value, cash_collected`, baseCols]) {
       try {
@@ -1185,8 +1204,15 @@ app.get("/conversations/:clientId", async (req, res) => {
   res.json({ source: "files", conversations: listByTag(clientId, tag) });
 });
 
+// 4s micro-cache so the dashboard's polling doesn't hammer Supabase and
+// every button click feels snappy on refetch
+const detailCache = new Map<string, { at: number; body: any }>();
+
 app.get("/conversations/:clientId/:subscriberId", async (req, res) => {
   const { clientId, subscriberId } = req.params;
+  const cacheId = `${clientId}:${subscriberId}`;
+  const hit = detailCache.get(cacheId);
+  if (hit && Date.now() - hit.at < 4000) { res.json(hit.body); return; }
   // Local files only exist when the AI engaged on this container; Supabase has
   // the full log (incl. observe-mode DMs and pre-deploy history) — use the
   // richer of the two.
@@ -1206,7 +1232,9 @@ app.get("/conversations/:clientId/:subscriberId", async (req, res) => {
       }
     } catch { /* fall back to local */ }
   }
-  res.json({ meta: getConvoMeta(clientId, subscriberId), messages });
+  const body = { meta: getConvoMeta(clientId, subscriberId), messages };
+  detailCache.set(cacheId, { at: Date.now(), body });
+  res.json(body);
 });
 
 // ── Smart escalation ──

@@ -31,28 +31,34 @@ export async function translateBatch(texts: string[], direction: Direction): Pro
   const missing: { index: number; text: string }[] = [];
   results.forEach((r, i) => { if (r === null) missing.push({ index: i, text: texts[i].trim() }); });
 
-  if (missing.length) {
-    const target = direction === "en2ru" ? "Russian" : "English";
+  // Long real-world threads overflow a single call — translate in chunks,
+  // in parallel, and never let one bad chunk blank the whole thread.
+  const CHUNK = 10;
+  const chunks: { index: number; text: string }[][] = [];
+  for (let i = 0; i < missing.length; i += CHUNK) chunks.push(missing.slice(i, i + CHUNK));
+  const target = direction === "en2ru" ? "Russian" : "English";
+
+  await Promise.all(chunks.map(async (chunk) => {
     try {
       const response = await anthropic.messages.create({
         model: config.anthropic.classifierModel,
-        max_tokens: Math.min(4000, 200 + missing.length * 120),
-        system: `You translate Instagram DM messages to ${target}. Keep the casual DM register — slang stays slang, lowercase stays lowercase, don't formalize. Preserve meaning exactly.
+        max_tokens: 300 + chunk.length * 200,
+        system: `You translate Instagram DM messages to ${target}. Keep the casual DM register — slang stays slang, lowercase stays lowercase, don't formalize. Preserve meaning exactly. Keep markers like [voice note] or [image] as-is.
 Input is a JSON array of strings. Reply ONLY with a JSON array of the translations, same length, same order.`,
-        messages: [{ role: "user", content: JSON.stringify(missing.map((m) => m.text)) }],
+        messages: [{ role: "user", content: JSON.stringify(chunk.map((m) => m.text)) }],
       });
       const raw = response.content[0].type === "text" ? response.content[0].text : "[]";
       const translated = JSON.parse(raw.slice(raw.indexOf("["), raw.lastIndexOf("]") + 1));
-      missing.forEach((m, j) => {
-        const t = typeof translated[j] === "string" ? translated[j] : m.text;
-        results[m.index] = t;
-        writeJson(cacheKey(direction, m.text), t);
+      chunk.forEach((m, j) => {
+        const t = typeof translated[j] === "string" && translated[j] ? translated[j] : "";
+        if (t) { results[m.index] = t; writeJson(cacheKey(direction, m.text), t); }
+        else results[m.index] = "";
       });
     } catch (err: any) {
-      logger.warn("Batch translation failed", { error: err.message, count: missing.length });
-      missing.forEach((m) => { results[m.index] = ""; });
+      logger.warn("Translation chunk failed", { error: err.message, count: chunk.length });
+      chunk.forEach((m) => { results[m.index] = ""; });
     }
-  }
+  }));
 
   return results.map((r) => r || "");
 }

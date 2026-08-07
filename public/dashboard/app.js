@@ -90,6 +90,7 @@ function norm(row) {
     lastAt: row.last_message_at || row.updatedAt || null,
     assignment: row.ai_assignment || row.assignment || null,
     bookedAt: row.booked_at || row.bookedAt || null,
+    lastMessage: row.last_message || null,
     summary: row.ai_summary ?? row.summary ?? null,
     insights: row.insights || null,
     contact: row.contact || null,
@@ -116,16 +117,29 @@ function gradFor(id) {
   const [a, b, ink] = GRADS[h % GRADS.length];
   return `background:linear-gradient(135deg,${a},${b});color:${ink}`;
 }
-const VOICE_RE = /^\[voice note\]\s*/;
+const VOICE_RE = /\[voice note\]\s*/;
+const IMG_RE = /\[image\]\s*(https?:\/\/\S+)/g;
 const WAVE_H = [8, 14, 10, 17, 7, 12, 16, 9, 13, 6, 11, 15];
-function voiceBubble(text) {
+function voiceBubble(text, fromLead) {
   const secs = Math.max(4, Math.round(text.split(/\s+/).length / 2.4));
-  return `<div class="bubble voice-bubble" title="${esc(text)}">
-    <span class="play"><svg><use href="#i-play"/></svg></span>
-    <span class="wave">${WAVE_H.map((h) => `<span style="height:${h}px"></span>`).join("")}</span>
-    <span class="dur">0:${String(secs).padStart(2, "0")}</span>
-    <span class="amb-tag">cloned voice</span>
+  return `<div class="bubble voice-bubble-wrap">
+    <div class="voice-bubble" style="padding:0 0 6px">
+      <span class="play"><svg><use href="#i-play"/></svg></span>
+      <span class="wave">${WAVE_H.map((h) => `<span style="height:${h}px"></span>`).join("")}</span>
+      <span class="dur">0:${String(secs).padStart(2, "0")}</span>
+      <span class="amb-tag">${fromLead ? "voice note" : "cloned voice"}</span>
+    </div>
+    ${text && text !== "(couldn't transcribe)" ? `<div class="vn-transcript">${esc(text)}</div>` : `<div class="vn-transcript" style="color:var(--faint)">couldn't transcribe</div>`}
   </div>`;
+}
+function renderBubbleContent(m) {
+  const fromLead = m.role === "user";
+  let text = m.content;
+  const imgs = [...text.matchAll(IMG_RE)].map((x) => x[1]);
+  text = text.replace(IMG_RE, "").trim();
+  const isVoice = VOICE_RE.test(text);
+  if (isVoice) return voiceBubble(text.replace(VOICE_RE, "").trim(), fromLead);
+  return `<div class="bubble">${m.manual ? `<span class="manual-tag">you replied manually</span>` : ""}${imgs.map((u) => `<a href="${esc(u)}" target="_blank"><img class="msg-img" src="${esc(u)}" loading="lazy" onerror="this.replaceWith('📷 photo (link expired)')"/></a>`).join("")}${text ? esc(text) : ""}</div>`;
 }
 function clearTimers() { state.timers.forEach(clearInterval); state.timers = []; }
 function every(ms, fn) { fn(); state.timers.push(setInterval(fn, ms)); }
@@ -175,11 +189,15 @@ async function refreshBadges() {
 async function refreshAway() {
   if (!state.clientId) return;
   try {
-    const { away } = await get(`/away/${state.clientId}`);
+    const [{ away }, obs] = await Promise.all([
+      get(`/away/${state.clientId}`),
+      get(`/observe/${state.clientId}`).catch(() => ({ observe: false })),
+    ]);
     state.away = away;
+    state.observe = obs.observe;
     const t = $("#away-toggle");
-    t.classList.toggle("away", away);
-    t.innerHTML = away ? "&#9789; Away mode" : "&#9679; AI live";
+    t.classList.toggle("away", away || obs.observe);
+    t.innerHTML = obs.observe ? "&#128065; Observing — AI silent" : away ? "&#9789; Away mode" : "&#9679; AI live";
   } catch { /* ignore */ }
 }
 
@@ -368,7 +386,10 @@ async function renderList() {
   list = [...list].sort((a, b) => new Date(b.lastAt || 0) - new Date(a.lastAt || 0));
   el.innerHTML = list.length ? list.map((c) => {
     const st = statusOf(c);
-    const preview = c.summary || c.context || (c.stage ? `in ${STAGE_LABEL[c.stage] || c.stage}` : "new conversation");
+    const lastText = c.lastMessage?.content
+      ? `${c.lastMessage.role !== "user" ? "you: " : ""}${c.lastMessage.content.replace(VOICE_RE, "🎙 ").replace(/\[image\]\s*\S+/g, "📷 photo")}`
+      : null;
+    const preview = lastText || c.summary || c.context || (c.stage ? `in ${STAGE_LABEL[c.stage] || c.stage}` : "new conversation");
     return `<div class="convo-item ${state.selected === c.id ? "sel" : ""} ${c.tags.includes("time_waster") ? "dim" : ""}" data-id="${esc(c.id)}">
       <div class="avatar" style="${gradFor(c.id)}">${initials(displayName(c))}<span class="st ${st.cls}"></span></div>
       <div class="meta">
@@ -384,7 +405,11 @@ async function renderList() {
       ${c.needsHuman ? `<span class="unread"></span>` : ""}
     </div>`;
   }).join("") : `<div class="empty"><b>Nothing here</b>No conversations match this filter.</div>`;
-  $$(".convo-item", el).forEach((item) => item.onclick = () => { state.selected = item.dataset.id; renderList(); renderThread(item.dataset.id); });
+  $$(".convo-item", el).forEach((item) => item.onclick = () => {
+    if (state.selected !== item.dataset.id) state.lastSuggestions = null; // old drafts froze polling on the new thread
+    state.selected = item.dataset.id;
+    renderList(); renderThread(item.dataset.id);
+  });
 }
 
 async function renderThread(id, silent = false) {
@@ -424,17 +449,13 @@ async function renderThread(id, silent = false) {
       </div>
     </div>
     <div class="msgs">
-      <div class="day-pill">${st.cls === "ai" ? "AI answering" : st.cls === "human" ? "Needs you" : "You have the conversation"}</div>
+      <div class="day-pill">${state.observe ? "&#128065; Observing — AI logs everything, never replies" : st.cls === "ai" ? "AI answering" : st.cls === "human" ? "Needs you" : "You have the conversation"}</div>
       ${(data.messages || []).map((m) => {
         const out = m.role !== "user";
-        const isVoice = VOICE_RE.test(m.content);
-        const body = isVoice
-          ? voiceBubble(m.content.replace(VOICE_RE, ""))
-          : `<div class="bubble">${m.manual ? `<span class="manual-tag">you replied manually</span>` : ""}${esc(m.content)}</div>`;
         const av = out
           ? `<div class="msg-av ai">${esc(meInitial)}</div>`
           : `<div class="msg-av" style="${grad}">${initials(displayName(c))}</div>`;
-        return `<div class="msg-row ${out ? "out" : ""}">${av}${body}</div>`;
+        return `<div class="msg-row ${out ? "out" : ""}">${av}${renderBubbleContent(m)}</div>`;
       }).join("") || `<div class="empty">No message history on this server yet.</div>`}
     </div>
     ${c.needsHuman ? `
@@ -475,7 +496,7 @@ async function renderThread(id, silent = false) {
 
   // Russian sub-lines under every bubble (cached — instant after first view)
   const token = ++threadToken;
-  applyRuLines(el, (data.messages || []).map((m) => m.content.replace(VOICE_RE, "")), ".msg-row .bubble", token);
+  applyRuLines(el, (data.messages || []).map((m) => m.content.replace(VOICE_RE, "").replace(IMG_RE, "").trim()), ".msg-row .bubble", token);
 
   const takeover = $("#btn-takeover");
   if (takeover) takeover.onclick = async () => { await post(`/pause/${state.clientId}/${id}`); toast("You have the conversation — AI paused"); renderThread(id); renderList(); };
@@ -581,7 +602,11 @@ async function renderLeadPanel(c) {
 
   let linkCard = `<div class="lp-text" style="color:var(--faint)">No tracked links sent yet.</div>`;
   try {
-    const { links } = await get(`/links/${state.clientId}`);
+    // 30s cache — no need to refetch the whole link board on every render
+    if (!state.linksCache || state.linksCache.clientId !== state.clientId || Date.now() - state.linksCache.at > 30000) {
+      state.linksCache = { clientId: state.clientId, at: Date.now(), data: await get(`/links/${state.clientId}`) };
+    }
+    const { links } = state.linksCache.data;
     const last = links.find((l) => l.subscriberId === id);
     if (last) {
       linkCard = last.clickedAt
