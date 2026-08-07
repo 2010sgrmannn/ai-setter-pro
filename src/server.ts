@@ -426,12 +426,17 @@ app.post("/webhook", async (req, res) => {
           } else if (att.type === "image") {
             messageText = `${messageText} [image] ${url}`.trim();
           } else if (att.type === "video") {
-            messageText = `${messageText} [video]`.trim();
+            messageText = `${messageText} [video] ${url}`.trim();
           } else if (att.type === "share" || att.type === "ig_reel") {
-            messageText = `${messageText} [shared a post]`.trim();
+            messageText = `${messageText} [shared post] ${url}`.trim();
           } else if (att.type === "story_mention") {
-            messageText = `${messageText} [mentioned you in a story]`.trim();
+            messageText = `${messageText} [story mention] ${url}`.trim();
           }
+        }
+
+        // Story replies: keep the story media so the thread shows WHAT they replied to
+        if (event.message.reply_to?.story?.url) {
+          messageText = `[replied to story] ${event.message.reply_to.story.url} ${messageText}`.trim();
         }
 
         if (!messageText.trim()) continue;

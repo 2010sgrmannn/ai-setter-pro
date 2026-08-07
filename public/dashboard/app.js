@@ -119,6 +119,14 @@ function gradFor(id) {
 }
 const VOICE_RE = /\[voice note\]\s*/;
 const IMG_RE = /\[image\]\s*(https?:\/\/\S+)/g;
+const MEDIA_RE = /\[(shared post|story mention|replied to story|video)\]\s*(https?:\/\/\S+)?/g;
+const MEDIA_LABEL = { "shared post": "shared a post", "story mention": "mentioned you in a story", "replied to story": "replied to your story", "video": "video" };
+function mediaCard(kind, url) {
+  const label = MEDIA_LABEL[kind] || kind;
+  if (!url) return `<div class="media-label">${esc(label)}</div>`;
+  if (kind === "video") return `<div class="media-label">${esc(label)}</div><video class="msg-img" src="${esc(url)}" controls preload="metadata"></video>`;
+  return `<div class="media-label">${esc(label)}</div><a href="${esc(url)}" target="_blank"><img class="msg-img" src="${esc(url)}" loading="lazy" onerror="this.parentElement.innerHTML='<span class=media-label>view &#8599;</span>'"/></a>`;
+}
 const WAVE_H = [8, 14, 10, 17, 7, 12, 16, 9, 13, 6, 11, 15];
 function voiceBubble(text, fromLead) {
   const secs = Math.max(4, Math.round(text.split(/\s+/).length / 2.4));
@@ -137,9 +145,11 @@ function renderBubbleContent(m) {
   let text = m.content;
   const imgs = [...text.matchAll(IMG_RE)].map((x) => x[1]);
   text = text.replace(IMG_RE, "").trim();
+  const media = [...text.matchAll(MEDIA_RE)].map((x) => ({ kind: x[1], url: x[2] }));
+  text = text.replace(MEDIA_RE, "").trim();
   const isVoice = VOICE_RE.test(text);
-  if (isVoice) return voiceBubble(text.replace(VOICE_RE, "").trim(), fromLead);
-  return `<div class="bubble">${m.manual ? `<span class="manual-tag">you replied manually</span>` : ""}${imgs.map((u) => `<a href="${esc(u)}" target="_blank"><img class="msg-img" src="${esc(u)}" loading="lazy" onerror="this.replaceWith('📷 photo (link expired)')"/></a>`).join("")}${text ? esc(text) : ""}</div>`;
+  if (isVoice && !media.length && !imgs.length) return voiceBubble(text.replace(VOICE_RE, "").trim(), fromLead);
+  return `<div class="bubble">${m.manual ? `<span class="manual-tag">you replied manually</span>` : ""}${media.map((x) => mediaCard(x.kind, x.url)).join("")}${imgs.map((u) => `<a href="${esc(u)}" target="_blank"><img class="msg-img" src="${esc(u)}" loading="lazy" onerror="this.replaceWith('📷 photo (link expired)')"/></a>`).join("")}${text ? esc(text.replace(VOICE_RE, "")) : ""}</div>`;
 }
 function clearTimers() { state.timers.forEach(clearInterval); state.timers = []; }
 function every(ms, fn) { fn(); state.timers.push(setInterval(fn, ms)); }
@@ -387,7 +397,7 @@ async function renderList() {
   el.innerHTML = list.length ? list.map((c) => {
     const st = statusOf(c);
     const lastText = c.lastMessage?.content
-      ? `${c.lastMessage.role !== "user" ? "you: " : ""}${c.lastMessage.content.replace(VOICE_RE, "🎙 ").replace(/\[image\]\s*\S+/g, "📷 photo")}`
+      ? `${c.lastMessage.role !== "user" ? "you: " : ""}${c.lastMessage.content.replace(VOICE_RE, "🎙 ").replace(/\[image\]\s*\S+/g, "📷 photo").replace(MEDIA_RE, (_, k) => `🔗 ${MEDIA_LABEL[k] || k}`)}`
       : null;
     const preview = lastText || c.summary || c.context || (c.stage ? `in ${STAGE_LABEL[c.stage] || c.stage}` : "new conversation");
     return `<div class="convo-item ${state.selected === c.id ? "sel" : ""} ${c.tags.includes("time_waster") ? "dim" : ""}" data-id="${esc(c.id)}">
@@ -501,7 +511,7 @@ async function renderThread(id, silent = false) {
 
   // Russian sub-lines under every bubble (cached — instant after first view)
   const token = ++threadToken;
-  applyRuLines(el, (data.messages || []).map((m) => m.content.replace(VOICE_RE, "").replace(IMG_RE, "").trim()), ".msg-row .bubble", token);
+  applyRuLines(el, (data.messages || []).map((m) => m.content.replace(VOICE_RE, "").replace(IMG_RE, "").replace(MEDIA_RE, "").trim()), ".msg-row .bubble", token);
 
   const takeover = $("#btn-takeover");
   if (takeover) takeover.onclick = async () => { await post(`/pause/${state.clientId}/${id}`); toast("You have the conversation — AI paused"); renderThread(id); renderList(); };
