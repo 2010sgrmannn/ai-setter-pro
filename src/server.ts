@@ -1181,7 +1181,7 @@ app.get("/conversations/:clientId", async (req, res) => {
   const tag = typeof req.query.tag === "string" ? req.query.tag : undefined;
 
   if (supabase) {
-    const baseCols = "id, subscriber_id, ig_username, ig_name, message_count, outcome, phase, stage, tags, needs_human, escalation_reason, suggested_reply, ai_paused, lead_score, last_message_at, last_message:messages->-1";
+    const baseCols = "id, subscriber_id, ig_username, ig_name, message_count, outcome, phase, stage, tags, needs_human, escalation_reason, suggested_reply, ai_paused, lead_score, last_message_at, messages";
     // Newer columns need supabase-revenue-migration.sql — degrade gracefully without them
     for (const cols of [`${baseCols}, ai_summary, deal_value, cash_collected`, baseCols]) {
       try {
@@ -1194,7 +1194,12 @@ app.get("/conversations/:clientId", async (req, res) => {
         if (tag) query = query.contains("tags", [tag]);
         const { data, error } = await query;
         if (!error && data) {
-          res.json({ source: "supabase", conversations: data });
+          // Ship only the last message per row — the list doesn't need full threads
+          const slim = (data as any[]).map(({ messages, ...row }) => ({
+            ...row,
+            last_message: Array.isArray(messages) && messages.length ? messages[messages.length - 1] : null,
+          }));
+          res.json({ source: "supabase", conversations: slim });
           return;
         }
       } catch { /* try narrower select, then file store */ }
