@@ -419,6 +419,11 @@ async function renderThread(id, silent = false) {
   const meta = norm(data.meta);
   const listRow = state.convos.find((c) => c.id === id) || {};
   const c = { ...listRow, ...meta, id, aiPaused: listRow.aiPaused ?? meta.aiPaused };
+  // Meta (file-store) can lag Supabase (e.g. backfilled stages) — prefer whichever knows
+  c.stage = meta.stage || listRow.stage || null;
+  c.summary = meta.summary || listRow.summary || null;
+  c.insights = meta.insights || listRow.insights || null;
+  if (!(c.tags || []).length && (listRow.tags || []).length) c.tags = listRow.tags;
   const st = statusOf(c);
   const msgsEl = $(".msgs", el);
   const atBottom = msgsEl ? msgsEl.scrollHeight - msgsEl.scrollTop - msgsEl.clientHeight < 60 : true;
